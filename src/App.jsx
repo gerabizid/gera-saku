@@ -1,672 +1,1384 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
-import { Wallet, FileText, Calculator, TrendingUp, Settings, Plus, X, ArrowDownCircle, ArrowUpCircle, Clock, Send, Copy, Trash2, Printer, Download, Upload, LogOut, Coffee, Store, Save, Package, Sun, Moon, Lock, ShoppingCart, Sparkles, Minus } from "lucide-react";
+// Gera Saku (by Project GERA) — All-in-One Business & POS Toolkit untuk UMKM
+// Data operasional: 100% localStorage. Supabase: hanya pendaftaran & status Pro (opsional).
+import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ShoppingCart, Wallet, FileText, Calculator, Target, Settings, Sun, Moon, Lock, Unlock,
+  Plus, Minus, Trash2, X, Pencil, Download, Upload, Printer, MessageCircle,
+  ChevronLeft, ChevronRight, Coffee, Store, Play, QrCode, Copy,
+} from 'lucide-react';
 
-/* ===== Helper ===== */
-const K = { demo: "gera_saku_demo", user: "gera_saku_user", sess: "gera_saku_session" };
-const rp = (n) => "Rp " + Math.round(n || 0).toLocaleString("id-ID");
-const uid = () => Math.random().toString(36).slice(2, 9);
-const iso = (d = 0) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
-const tgl = (s) => (s ? new Date(s).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" }) : "-");
-const num = (v) => parseFloat(v) || 0;
-const load = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-const empty = (profile) => ({ profile, bahan: [], produk: [], kas: [], piutang: [], invoice: [], skenario: [], trx: [], log: [] });
-const waNum = (s) => { const n = String(s || "").replace(/\D/g, ""); return n.startsWith("0") ? "62" + n.slice(1) : n; };
+/* ───────────────────────── Konstanta & util ───────────────────────── */
+const KEY_USER = 'gera_saku_user';
+const KEY_DEMO = 'gera_saku_demo';
+const KEY_SESSION = 'gera_saku_session';
+const KEY_THEME = 'gera_saku_theme';
+const ADMIN_WA = '628111303098';
+const DEV_PIN = '130398';
+const SALT_PRO = 'GERA::PRO::s4ku-2026';
+const SALT_RST = 'GERA::RST::s4ku-2026';
+const FREE_CATEGORIES = 2;
+const FREE_PRODUCTS = 5;
+const DEFAULT_ACCENT = '#61E3FC';
+const WATERMARK = 'Powered by Gera Saku by Project GERA';
 
-const calc = (f, bahan) => {
-  const hpp = f.resep.reduce((s, r) => { const b = bahan.find((x) => x.id === r.bid); return s + (b ? (num(r.qty) * b.harga) / b.qty : 0); }, 0) + num(f.extra);
-  const k = num(f.komisi) / 100;
-  const off = Math.ceil((hpp * (1 + num(f.margin) / 100)) / 500) * 500;
-  const on = Math.ceil(off / (1 - k) / 500) * 500;
-  const isOn = f.kanal === "on";
-  return { hpp, off, on, harga: isOn ? on : off, profit: isOn ? on * (1 - k) - hpp : off - hpp };
+const SB_URL = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '');
+const SB_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const SB_READY = Boolean(SB_URL && SB_KEY);
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const rp = (n) => (n < 0 ? '-' : '') + 'Rp ' + Math.abs(Math.round(Number(n) || 0)).toLocaleString('id-ID');
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const pos = (v) => Math.max(0, num(v));
+const str = (v, d = '') => (typeof v === 'string' || typeof v === 'number' ? String(v) : d);
+const arr = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const img = (v) => (typeof v === 'string' && v.startsWith('data:image/') ? v : '');
+const iso = (v) => { const d = new Date(v || Date.now()); return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString(); };
+const dayKey = (d) => new Date(d).toLocaleDateString('en-CA');
+const isToday = (d) => dayKey(d) === dayKey(Date.now());
+const fmtDate = (d) => new Date(d).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+const waNumber = (n) => { const d = str(n).replace(/\D/g, ''); return d.startsWith('0') ? '62' + d.slice(1) : d.startsWith('8') ? '62' + d : d; };
+const waLink = (n, text) => `https://wa.me/${waNumber(n)}?text=${encodeURIComponent(text)}`;
+const openWa = (n, text) => window.open(waLink(n, text), '_blank', 'noopener');
+const textOn = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#0f172a' : '#ffffff';
 };
 
-const mkT = (id, items, metode) => ({ id, tgl: iso(), jam: new Date().toTimeString().slice(0, 5), items: items.map((i) => ({ id: i.id, nama: i.nama, qty: i.qty, harga: i.harga, hpp: i.hpp })), total: items.reduce((s, i) => s + i.qty * i.harga, 0), laba: items.reduce((s, i) => s + i.qty * (i.harga - i.hpp), 0), metode });
-const logOf = (aksi, detail) => ({ id: uid(), tgl: iso(), waktu: new Date().toLocaleString("id-ID"), aksi, detail });
-const wa = (txt) => window.open("https://wa.me/?text=" + encodeURIComponent(txt), "_blank");
-const seed = () => {
-  const bahan = [
-    { id: "b1", nama: "Biji kopi", harga: 180000, qty: 1000, satuan: "gram" },
-    { id: "b2", nama: "Susu UHT", harga: 18000, qty: 1000, satuan: "ml" },
-    { id: "b3", nama: "Gula aren cair", harga: 30000, qty: 1000, satuan: "ml" },
-    { id: "b4", nama: "Roti tawar", harga: 16000, qty: 10, satuan: "lembar" },
-    { id: "b5", nama: "Keju slice", harga: 20000, qty: 10, satuan: "lembar" },
-  ];
-  const mk = (id, nama, resep, extra, margin) => { const f = { nama, resep, extra, margin, komisi: 20, kanal: "off" }; return { id, ...f, ...calc(f, bahan) }; };
-  const produk = [
-    mk("p1", "Kopi Susu Gula Aren", [{ bid: "b1", qty: 18 }, { bid: "b2", qty: 120 }, { bid: "b3", qty: 20 }], 1500, 100),
-    mk("p2", "Cheese Toast", [{ bid: "b4", qty: 2 }, { bid: "b5", qty: 1 }], 1000, 90),
-  ];
-  const items = [{ nama: produk[0].nama, qty: 20, harga: produk[0].harga }, { nama: produk[1].nama, qty: 20, harga: produk[1].harga }];
-  const total = items.reduce((s, i) => s + i.qty * i.harga, 0);
-  const it = (p, q) => ({ id: p.id, nama: p.nama, qty: q, harga: p.harga, hpp: p.hpp });
-  const T1 = mkT("t1", [it(produk[0], 3), it(produk[1], 2)], "tunai"), T2 = mkT("t2", [it(produk[0], 2)], "qris");
+/* Hash deterministik (FNV-1a) untuk License Key & Reset Code, terikat Nama Usaha */
+const normName = (s) => str(s).trim().toLowerCase().replace(/\s+/g, ' ');
+function hash4(input) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) { h ^= input.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36).toUpperCase().padStart(4, '0').slice(-4);
+}
+const licenseFor = (name) => {
+  const letters = str(name).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4).padEnd(4, 'X');
+  return `GERAPRO-${letters}-${hash4(SALT_PRO + normName(name))}`;
+};
+const resetCodeFor = (name) => `RST-${hash4(SALT_RST + normName(name))}`;
+const sameCode = (a, b) => str(a).trim().toUpperCase() === b;
+
+/* ───────────────────────── Model data & migrasi ───────────────────────── */
+const defaultData = () => ({
+  version: 2,
+  profile: { businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '0000' },
+  isPro: false,
+  qrisImage: '',
+  customBranding: { logo: '', receiptGreeting: 'Terima kasih sudah belanja!', invoiceNote: '', accent: DEFAULT_ACCENT, tabLabels: {} },
+  categories: [], products: [], cart: [], transactions: [], cashflow: [], receivables: [], invoices: [], logs: [],
+  shift: null, shiftHistory: [],
+  target: { fixedCost: 0, capital: 0, targetProfit: 0, workDays: 26 },
+  pendingSync: false,
+});
+
+const migrateItem = (i) => ({
+  id: str(i.id) || uid(), productId: str(i.productId), name: str(i.name, 'Item'),
+  qty: pos(i.qty ?? i.quantity ?? 1), price: pos(i.price), hpp: pos(i.hpp),
+});
+
+/* Format Gera Saku v1 (field Indonesia: usaha, produk, kas, trx, log) → field v2 */
+const isV1 = (r) => Boolean(r && (r.profile?.usaha !== undefined || Array.isArray(r.produk) || Array.isArray(r.trx)));
+const unwrap = (r) => (r && r.data && typeof r.data === 'object' ? r.data : r); // file backup v1 dibungkus { app, data }
+function fromV1(r) {
+  const p = obj(r.profile);
+  const at = (tgl, jam) => iso(tgl ? `${tgl}T${jam || '12:00'}:00` : undefined);
+  const method = (m) => ({ qris: 'QRIS', transfer: 'Transfer' }[m] || 'Tunai');
+  const item = (i) => ({ id: uid(), productId: str(i.id), name: i.nama, qty: i.qty, price: i.harga, hpp: i.hpp });
+  const trx = new Map(arr(r.trx).map((t) => [t.id, t]));
   return {
-    profile: { usaha: "Gera Kopi & Toast", pemilik: "Owner Demo", rek: "BCA 1234567890 a.n. Owner Demo", pin: "" },
-    bahan, produk,
-    kas: [
-      { id: "kt1", tgl: iso(), tipe: "in", ket: "Penjualan kasir #t1 (tunai)", nominal: T1.total, trxId: "t1" },
-      { id: "kt2", tgl: iso(), tipe: "in", ket: "Penjualan kasir #t2 (qris)", nominal: T2.total, trxId: "t2" },
-      { id: "k1", tgl: iso(-6), tipe: "in", ket: "Penjualan harian", nominal: 850000 },
-      { id: "k2", tgl: iso(-5), tipe: "out", ket: "Belanja biji kopi & susu", nominal: 420000 },
-      { id: "k3", tgl: iso(-3), tipe: "in", ket: "DP Invoice INV-DEMO-001 - Kantor PT Maju Jaya", nominal: 200000 },
-      { id: "k4", tgl: iso(-2), tipe: "in", ket: "Penjualan harian", nominal: 1100000 },
-      { id: "k5", tgl: iso(-1), tipe: "out", ket: "Listrik & gas", nominal: 260000 },
-    ],
-    piutang: [
-      { id: "h1", nama: "Kantor PT Maju Jaya", wa: "081234567890", nominal: total - 200000, tempo: iso(4), ket: "Invoice INV-DEMO-001", lunas: false, invId: "i1" },
-      { id: "h2", nama: "Bu Rina (katering arisan)", wa: "081298765432", nominal: 350000, tempo: iso(-2), ket: "Pesanan 25 toast", lunas: false },
-    ],
-    invoice: [{ id: "i1", no: "INV-DEMO-001", tgl: iso(-3), klien: "Kantor PT Maju Jaya", wa: "081234567890", tempo: iso(4), items, status: "belum", dp: 200000, total }],
-    skenario: [], trx: [T1, T2],
-    log: [{ id: "l1", tgl: iso(-1), waktu: "Contoh", aksi: "Void item", detail: "Cheese Toast x1 dibatalkan dari keranjang" }],
+    profile: { businessName: p.usaha, ownerName: p.pemilik, bankAccount: p.rek, ownerPin: p.pin, whatsapp: p.whatsapp },
+    products: arr(r.produk).map((x) => ({ id: x.id, name: x.nama, hpp: x.hpp, price: x.harga })),
+    transactions: arr(r.trx).map((t) => ({ id: t.id, date: at(t.tgl, t.jam), items: arr(t.items).map(item), total: t.total, method: method(t.metode) })),
+    cashflow: arr(r.kas).map((k) => {
+      const t = trx.get(k.trxId), ket = str(k.ket);
+      return {
+        id: k.id, date: at(k.tgl, t?.jam), type: k.tipe, amount: k.nominal, note: ket, method: method(t?.metode), refId: k.trxId,
+        hpp: t ? pos(t.total - t.laba) : 0,
+        source: t ? 'pos' : /^(DP )?Invoice/.test(ket) ? 'invoice' : ket.startsWith('Pelunasan') ? 'piutang' : 'manual',
+      };
+    }),
+    receivables: arr(r.piutang).map((x) => ({ id: x.id, name: x.nama, whatsapp: x.wa, amount: x.nominal, paid: x.lunas, invoiceId: x.invId, note: [x.ket, x.tempo && `jatuh tempo ${x.tempo}`].filter(Boolean).join(' · ') })),
+    invoices: arr(r.invoice).map((x) => ({
+      id: x.id, number: x.no, date: at(x.tgl), customer: x.klien, whatsapp: x.wa, items: arr(x.items).map(item), total: x.total,
+      paid: x.status === 'lunas', dp: x.dp, quote: x.status === 'quotation',
+    })),
+    logs: arr(r.log).map((l) => ({ id: l.id, date: at(l.tgl), action: l.aksi, item: l.detail })),
+    legacy: { bahan: arr(r.bahan), produk: arr(r.produk), skenario: arr(r.skenario) }, // belum ada layarnya di v2, tetap disimpan
   };
+}
+
+/* Menerima data versi lama/tidak lengkap dan selalu mengembalikan struktur yang aman */
+function migrate(input) {
+  const unwrapped = unwrap(input);
+  const raw = isV1(unwrapped) ? fromV1(unwrapped) : unwrapped;
+  const r = obj(raw), d = defaultData(), p = obj(r.profile || r.store), b = obj(r.customBranding), t = obj(r.target);
+  const pick = (...v) => v.find((x) => x !== undefined && x !== null && x !== '');
+  const pin = str(pick(p.ownerPin, p.pin, r.ownerPin, r.pin));
+  const accent = str(b.accent);
+
+  const categories = (Array.isArray(r.categories) ? r.categories : [])
+    .map((c) => (typeof c === 'string' ? { id: c, name: c } : c && typeof c === 'object' ? { id: str(c.id) || uid(), name: str(c.name, 'Umum') } : null))
+    .filter(Boolean);
+  const general = () => {
+    let c = categories.find((x) => x.name.toLowerCase() === 'umum');
+    if (!c) { c = { id: 'cat-umum', name: 'Umum' }; categories.push(c); }
+    return c.id;
+  };
+  const products = arr(r.products || r.menus || r.menu).map((x) => {
+    const ref = str(x.categoryId || x.category);
+    const cat = categories.find((c) => c.id === ref || c.name === ref);
+    return { id: str(x.id) || uid(), name: str(x.name, 'Menu'), categoryId: cat ? cat.id : general(), hpp: pos(x.hpp ?? x.cost), price: pos(x.price ?? x.sellPrice), image: img(x.image) };
+  });
+
+  return {
+    ...d,
+    legacy: obj(r.legacy),
+    profile: {
+      businessName: str(pick(p.businessName, p.business_name, p.name, r.businessName, r.business_name), 'Usaha Saya'),
+      ownerName: str(pick(p.ownerName, p.owner_name, p.owner, r.ownerName), 'Owner'),
+      whatsapp: str(pick(p.whatsapp, p.phone, r.whatsapp)),
+      bankAccount: str(pick(p.bankAccount, p.rekening, r.bankAccount)),
+      ownerPin: /^\d{4}$/.test(pin) ? pin : '0000',
+    },
+    isPro: r.isPro === true,
+    qrisImage: img(r.qrisImage || p.qrisImage),
+    customBranding: {
+      logo: img(b.logo),
+      receiptGreeting: str(b.receiptGreeting, d.customBranding.receiptGreeting),
+      invoiceNote: str(b.invoiceNote),
+      accent: /^#[0-9a-f]{6}$/i.test(accent) ? accent : DEFAULT_ACCENT,
+      tabLabels: obj(b.tabLabels),
+    },
+    categories,
+    products,
+    cart: arr(r.cart).map(migrateItem),
+    transactions: arr(r.transactions).map((x) => ({
+      id: str(x.id) || uid(), date: iso(x.date || x.createdAt), cashier: str(x.cashier, '-'), items: arr(x.items).map(migrateItem),
+      total: pos(x.total), method: str(x.method, 'Tunai'), shiftId: str(x.shiftId), voided: x.voided === true, voidReason: str(x.voidReason),
+    })),
+    cashflow: arr(r.cashflow || r.cash || r.kas).map((x) => ({
+      id: str(x.id) || uid(), date: iso(x.date), type: x.type === 'out' || x.type === 'keluar' ? 'out' : 'in', amount: pos(x.amount),
+      hpp: pos(x.hpp), note: str(x.note || x.description, '-'), method: str(x.method, 'Tunai'), source: str(x.source, 'manual'), refId: str(x.refId),
+    })),
+    receivables: arr(r.receivables || r.piutang || r.debts).map((x) => ({
+      id: str(x.id) || uid(), date: iso(x.date), name: str(x.name || x.customer, 'Pelanggan'), whatsapp: str(x.whatsapp || x.phone),
+      amount: pos(x.amount), hpp: pos(x.hpp), note: str(x.note), paid: x.paid === true, invoiceId: str(x.invoiceId),
+    })),
+    invoices: arr(r.invoices).map((x) => ({
+      id: str(x.id) || uid(), number: str(x.number, 'INV'), date: iso(x.date), customer: str(x.customer, 'Pelanggan'),
+      whatsapp: str(x.whatsapp), items: arr(x.items).map(migrateItem), total: pos(x.total), paid: x.paid === true, note: str(x.note), dp: pos(x.dp), quote: x.quote === true,
+    })),
+    logs: arr(r.logs || r.voidLogs).map((x) => ({
+      id: str(x.id) || uid(), date: iso(x.date), cashier: str(x.cashier, '-'), action: str(x.action, 'Void'),
+      item: str(x.item, '-'), amount: pos(x.amount), reason: str(x.reason || x.voidReason, '-'),
+    })),
+    shift: r.shift && typeof r.shift === 'object' ? { id: str(r.shift.id) || uid(), cashier: str(r.shift.cashier, 'Kasir'), openingCash: pos(r.shift.openingCash), openedAt: iso(r.shift.openedAt) } : null,
+    shiftHistory: arr(r.shiftHistory),
+    target: { fixedCost: pos(t.fixedCost), capital: pos(t.capital), targetProfit: pos(t.targetProfit), workDays: Math.min(31, Math.max(1, num(t.workDays) || 26)) },
+    pendingSync: r.pendingSync === true,
+  };
+}
+
+const looksLikeBackup = (x) => { const r = unwrap(x); return Boolean(r && typeof r === 'object' && ['profile', 'products', 'menus', 'transactions', 'businessName', 'cashflow', 'kas'].some((k) => k in r)); };
+
+function loadData(key) {
+  const raw = localStorage.getItem(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (isV1(parsed)) {
+      if (key === KEY_DEMO) return demoData(); // demo lama cukup dibuat ulang
+      if (!localStorage.getItem(key + '_v1')) localStorage.setItem(key + '_v1', raw); // salinan asli sebelum ditimpa
+    }
+    return migrate(parsed);
+  } catch { localStorage.setItem(key + '_corrupt', raw); return null; } // jangan buang data rusak
+}
+
+function demoData() {
+  const d = defaultData();
+  const ago = (days, h = 10) => { const x = new Date(); x.setDate(x.getDate() - days); x.setHours(h, 15, 0, 0); return x.toISOString(); };
+  d.profile = { businessName: 'Gera Kopi & Toast', ownerName: 'Gera', whatsapp: '081234567890', bankAccount: 'BCA 1234567890 a.n. Gera', ownerPin: '1234' };
+  d.categories = [{ id: 'c1', name: 'Kopi' }, { id: 'c2', name: 'Toast' }];
+  const P = (id, name, categoryId, hpp, price) => ({ id, name, categoryId, hpp, price, image: '' });
+  d.products = [P('p1', 'Kopi Susu Gera', 'c1', 7000, 18000), P('p2', 'Americano', 'c1', 4000, 15000), P('p3', 'Cappuccino', 'c1', 8000, 22000), P('p4', 'Toast Coklat Keju', 'c2', 9000, 20000), P('p5', 'Toast Telur Smoked Beef', 'c2', 13000, 28000)];
+  for (let i = 0; i < 8; i++) {
+    const p = d.products[i % 5], qty = 1 + (i % 3), id = 'demo' + i, date = ago(i % 4, 8 + i);
+    d.transactions.push({ id, date, cashier: 'Sari', items: [{ id: id + 'i', productId: p.id, name: p.name, qty, price: p.price, hpp: p.hpp }], total: p.price * qty, method: i % 3 ? 'Tunai' : 'Transfer', shiftId: '', voided: false, voidReason: '' });
+    d.cashflow.push({ id: 'cf' + i, date, type: 'in', amount: p.price * qty, hpp: p.hpp * qty, note: `Penjualan ${p.name}`, method: i % 3 ? 'Tunai' : 'Transfer', source: 'pos', refId: id });
+  }
+  d.cashflow.push({ id: 'cfm', date: ago(0, 7), type: 'out', amount: 35000, hpp: 0, note: 'Beli es batu & gas', method: 'Tunai', source: 'manual', refId: '' });
+  d.cashflow.push({ id: 'cfa', date: ago(10), type: 'in', amount: 1500000, hpp: 0, note: 'Setoran modal', method: 'Transfer', source: 'manual', refId: '' });
+  d.receivables = [{ id: 'r1', date: ago(2), name: 'Pak Budi', whatsapp: '081200000001', amount: 120000, hpp: 50000, note: 'Pesanan rapat', paid: false, invoiceId: '' }];
+  d.logs = [{ id: 'l1', date: ago(1), cashier: 'Sari', action: 'Kurangi item', item: 'Americano x1', amount: 15000, reason: 'Salah Input Kasir' }];
+  d.target = { fixedCost: 3000000, capital: 15000000, targetProfit: 4000000, workDays: 26 };
+  return d;
+}
+
+/* ───────────────────────── Supabase REST (non-blocking, aman offline) ───────────────────────── */
+const sbFetch = (path, opts = {}) => fetch(`${SB_URL}/rest/v1/${path}`, {
+  ...opts,
+  headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...opts.headers },
+});
+async function sbRegister(p) {
+  if (!SB_READY) return false;
+  try {
+    const res = await sbFetch('gera_saku_users', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ business_name: p.businessName, owner_name: p.ownerName, whatsapp: p.whatsapp }) });
+    return res.ok || res.status === 409; // 409 = sudah terdaftar
+  } catch { return false; }
+}
+async function sbCheckPro(p) {
+  if (!SB_READY) return false;
+  try {
+    // Lewat RPC (lihat supabase.sql) agar anon key tidak bisa membaca daftar seluruh user
+    const res = await sbFetch('rpc/gera_saku_check_pro', { method: 'POST', body: JSON.stringify({ p_business_name: p.businessName, p_whatsapp: p.whatsapp }) });
+    return res.ok && (await res.json()) === true;
+  } catch { return false; }
+}
+
+/* ───────────────────────── File helpers ───────────────────────── */
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+/* Kompres gambar agar localStorage tidak cepat penuh */
+const readImage = (file, max = 600) => new Promise((resolve, reject) => {
+  const url = URL.createObjectURL(file), i = new Image();
+  i.onload = () => {
+    const s = Math.min(1, max / Math.max(i.width, i.height)), c = document.createElement('canvas');
+    c.width = Math.round(i.width * s); c.height = Math.round(i.height * s);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(i, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.82));
+  };
+  i.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Bukan gambar')); };
+  i.src = url;
+});
+const readBackup = async (file) => {
+  const raw = JSON.parse(await file.text());
+  if (!looksLikeBackup(raw)) throw new Error('bukan backup');
+  return migrate(raw);
+};
+const csvCell = (v) => {
+  let s = String(v ?? '');
+  if (typeof v === 'string' && /^[=+\-@]/.test(s)) s = "'" + s; // cegah formula injection di Excel
+  return `"${s.replace(/"/g, '""')}"`;
 };
 
-/* ===== UI kecil ===== */
-const card = "sk-sf border sk-bd rounded-2xl";
-const inp = "w-full px-3 py-2 rounded-xl border sk-bd sk-bg text-sm sk-tx focus:outline-none focus:ring-2 focus:ring-[#61E3FC]";
-const Btn = ({ children, className = "", ...p }) => (
-  <button {...p} className={`px-3 py-2 rounded-xl text-sm active:scale-95 transition flex items-center justify-center gap-1.5 ${className}`}>{children}</button>
-);
-const Prim = ({ className = "", ...p }) => <Btn {...p} className={`bg-[#61E3FC] text-[#0f172a] font-semibold ${className}`} />;
-const Ghost = ({ className = "", ...p }) => <Btn {...p} className={`sk-bg border sk-bd sk-tx ${className}`} />;
-const F = ({ l, children }) => (<label className="block"><span className="text-xs sk-mu mb-1 block">{l}</span>{children}</label>);
-const Modal = ({ title, onClose, children }) => (
-  <div className="fixed inset-0 z-50 bg-black/40 flex items-end justify-center" onClick={onClose}>
-    <div onClick={(e) => e.stopPropagation()} className="sk-bg w-full max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl p-4 space-y-3">
-      <div className="flex justify-between items-center"><h3 className="font-bold sk-tx">{title}</h3><button onClick={onClose} aria-label="Tutup"><X size={20} /></button></div>
-      {children}
-    </div>
-  </div>
-);
-const Empty = ({ icon: I, title, desc, children }) => (
-  <div className="text-center py-8 px-4 border-2 border-dashed sk-bd rounded-2xl">
-    <I className="mx-auto sk-mu mb-2" size={36} />
-    <p className="font-semibold sk-tx text-sm">{title}</p>
-    <p className="text-xs sk-mu mt-1 mb-3">{desc}</p>
-    {children}
-  </div>
-);
-const Title = ({ children, right }) => (<div className="flex justify-between items-center mt-5 mb-2"><h2 className="font-bold sk-tx">{children}</h2>{right}</div>);
+/* ───────────────────────── UI dasar ───────────────────────── */
+const Ctx = createContext(null);
+const useApp = () => useContext(Ctx);
 
-/* ===== Gerbang masuk ===== */
-function Gate({ onDemo, onRegister, onLogin, hasUser, startForm, theme, onTheme }) {
-  const [f, setF] = useState(startForm && !hasUser ? "reg" : null);
-  const [p, setP] = useState({ usaha: "", pemilik: "", rek: "", pin: "" });
-  const [pin, setPin] = useState(""); const [err, setErr] = useState("");
-  const reg = () => {
-    if (!p.usaha.trim() || !p.pemilik.trim()) return setErr("Nama usaha dan nama pemilik wajib diisi.");
-    if (!/^\d{4}$/.test(p.pin)) return setErr("PIN harus 4 digit angka.");
-    onRegister(p);
-  };
+const inputCls = 'w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] text-[var(--text)] px-3 py-2.5 text-sm outline-none focus:border-[var(--accent)]';
+const cardCls = 'rounded-2xl border border-[var(--line)] bg-[var(--card)] p-3';
+
+function Btn({ children, variant = 'primary', className = '', ...props }) {
+  const v = {
+    primary: 'bg-[var(--accent)] text-[var(--on-accent)]',
+    ghost: 'border border-[var(--line)] bg-[var(--card)]',
+    danger: 'bg-red-500 text-white',
+  }[variant];
+  return <button type="button" {...props} className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold active:scale-95 disabled:opacity-40 ${v} ${className}`}>{children}</button>;
+}
+const Field = ({ label, children }) => <label className="block text-xs font-semibold text-[var(--muted)] space-y-1"><span>{label}</span>{children}</label>;
+const Input = (props) => <input {...props} className={`${inputCls} ${props.className || ''}`} />;
+const Money = ({ value, onChange, ...props }) => <Input type="number" inputMode="numeric" min="0" value={value} onChange={(e) => onChange(e.target.value)} {...props} />;
+const ProBadge = () => <span className="whitespace-nowrap rounded-full bg-amber-400 px-1.5 py-0.5 text-[9px] font-bold text-slate-900">🔒 PRO</span>;
+const Empty = ({ icon: Icon, title, hint }) => (
+  <div className="flex flex-col items-center gap-1 rounded-2xl border border-dashed border-[var(--line)] px-4 py-8 text-center">
+    <Icon size={28} className="text-[var(--muted)]" />
+    <p className="text-sm font-semibold">{title}</p>
+    <p className="text-xs text-[var(--muted)]">{hint}</p>
+  </div>
+);
+function Modal({ title, onClose, children, z = 'z-40' }) {
   return (
-    <div className="min-h-screen sk-out"><div className="max-w-md mx-auto min-h-screen sk-bg shadow-sm px-5 py-10 flex flex-col sk-tx">
-      <div className="flex items-center justify-between mb-4"><div className="w-14 h-14 rounded-2xl bg-[#61E3FC] flex items-center justify-center"><Wallet className="text-[#0f172a]" size={28} /></div><ThemeBtn theme={theme} onTheme={onTheme} /></div>
-      <h1 className="text-3xl font-extrabold">Gera Saku</h1><p className="text-xs font-semibold sk-mu">by Project GERA</p><span className="self-start mt-2 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#61E3FC] text-[#0f172a]">Versi Free Early Access — Gratis Dipakai!</span>
-      <p className="sk-mu text-sm mt-1 mb-8">Hitung HPP, bikin invoice, catat kas dan piutang, cek balik modal. Semua tersimpan di HP kamu.</p>
-      {!f && (<div className="space-y-3">
-        <button onClick={onDemo} className={`${card} w-full p-4 text-left active:scale-95 transition`}>
-          <Coffee className="mb-2" size={22} /><p className="font-bold">Coba Mode Demo (Simulasi Toko)</p>
-          <p className="text-xs sk-mu">Sudah terisi Gera Kopi &amp; Toast: menu, kasir, kas, piutang, invoice.</p>
-        </button>
-        <button onClick={() => (hasUser ? onLogin() : setF("reg"))} className="w-full p-4 text-left rounded-2xl bg-[#61E3FC] text-[#0f172a] active:scale-95 transition">
-          <Store className="mb-2" size={22} /><p className="font-bold">Mulai Usaha Baru / Login Lokal (Gratis)</p>
-          <p className="text-xs">{hasUser ? "Buka usahamu. Mode Owner dikunci PIN." : "Mulai dari nol, data 100% milikmu."}</p>
-        </button>
-      </div>)}
-      {f === "reg" && (<div className="space-y-3">
-        <F l="Nama Usaha"><input className={inp} value={p.usaha} onChange={(e) => setP({ ...p, usaha: e.target.value })} /></F>
-        <F l="Nama Pemilik"><input className={inp} value={p.pemilik} onChange={(e) => setP({ ...p, pemilik: e.target.value })} /></F>
-        <F l="Nomor Rekening / QRIS (tampil di invoice)"><input className={inp} placeholder="BCA 123456 a.n. Nama" value={p.rek} onChange={(e) => setP({ ...p, rek: e.target.value })} /></F>
-        <F l="PIN Owner 4 Digit"><input className={inp} inputMode="numeric" maxLength={4} type="password" value={p.pin} onChange={(e) => setP({ ...p, pin: e.target.value.replace(/\D/g, "") })} /></F>
-        {err && <p className="text-xs text-red-600">{err}</p>}
-        <Prim className="w-full" onClick={reg}>Buat Usaha Baru</Prim>
-        <Ghost className="w-full" onClick={() => { setF(null); setErr(""); }}>Kembali</Ghost>
-      </div>)}
-      {f === "login" && (<div className="space-y-3">
-        <F l="PIN Owner 4 Digit"><input className={inp} inputMode="numeric" maxLength={4} type="password" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} /></F>
-        {err && <p className="text-xs text-red-600">{err}</p>}
-        <Prim className="w-full" onClick={() => (onLogin(pin) ? null : setErr("PIN salah."))}>Masuk</Prim>
-        <Ghost className="w-full" onClick={() => { setF(null); setErr(""); }}>Kembali</Ghost>
-      </div>)}
-      <p className="text-[11px] sk-mu mt-auto pt-8">Data tersimpan di browser perangkat ini. Rutin Export Backup supaya aman. Gera Saku by Project GERA.</p>
-    </div></div>
+    <div className={`fixed inset-0 ${z} flex items-end justify-center bg-black/60 sm:items-center sm:p-4`}>
+      <div className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl border border-[var(--line)] bg-[var(--card)] text-[var(--text)] sm:rounded-2xl">
+        <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+          <h3 className="font-bold">{title}</h3>
+          <button type="button" onClick={onClose} aria-label="Tutup"><X size={20} /></button>
+        </div>
+        <div className="space-y-3 overflow-y-auto p-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+function FileBtn({ accept, onFile, children, className = '', locked, onLocked }) {
+  const ref = useRef(null);
+  return (
+    <>
+      <Btn variant="ghost" className={className} onClick={() => (locked ? onLocked() : ref.current.click())}>{children}{locked && <ProBadge />}</Btn>
+      <input ref={ref} type="file" accept={accept} className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f); }} />
+    </>
   );
 }
 
-/* ===== Tab 1: Kas & Piutang ===== */
-function Kas({ d, upd, pr }) {
-  const [m, setM] = useState(null); const [f, setF] = useState({});
-  const inn = d.kas.filter((k) => k.tipe === "in").reduce((s, k) => s + k.nominal, 0);
-  const out = d.kas.filter((k) => k.tipe === "out").reduce((s, k) => s + k.nominal, 0);
-  const hut = d.piutang.filter((p) => !p.lunas).reduce((s, p) => s + p.nominal, 0);
-  const td = (d.trx || []).filter((t) => t.tgl === iso());
-  const open = (t) => { setM(t); setF({ tgl: iso(), tempo: iso(7) }); };
-  const submit = () => {
-    const n = num(f.nominal); if (n <= 0) return;
-    if (m === "piutang") {
-      if (!f.nama) return;
-      upd((x) => ({ piutang: [{ id: uid(), nama: f.nama, wa: f.wa || "", nominal: n, tempo: f.tempo, ket: f.ket || "", lunas: false }, ...x.piutang] }));
-    } else upd((x) => ({ kas: [{ id: uid(), tgl: f.tgl, tipe: m, ket: f.ket || (m === "in" ? "Uang masuk" : "Uang keluar"), nominal: n }, ...x.kas] }));
-    setM(null);
-  };
-  const lunasi = (p) => upd((x) => ({
-    piutang: x.piutang.map((q) => (q.id === p.id ? { ...q, lunas: true } : q)),
-    kas: [{ id: uid(), tgl: iso(), tipe: "in", ket: "Pelunasan piutang: " + p.nama, nominal: p.nominal }, ...x.kas],
-    invoice: x.invoice.map((i) => (i.id === p.invId ? { ...i, status: "lunas", dp: i.total } : i)),
-  }));
-  const pesan = (p) => `Halo Kak ${p.nama}, salam dari ${pr.usaha}. Kami ingin mengingatkan dengan hormat bahwa ada tagihan ${p.ket ? "(" + p.ket + ") " : ""}sebesar ${rp(p.nominal)} dengan jatuh tempo ${tgl(p.tempo)}. Pembayaran dapat ditransfer ke ${pr.rek || "(rekening kami)"} a.n. ${pr.pemilik}. Mohon kabari bila sudah transfer ya. Terima kasih banyak 🙏`;
-  const tagih = (p) => window.open(`https://wa.me/${waNum(p.wa)}?text=${encodeURIComponent(pesan(p))}`, "_blank");
-  const salin = async (p) => { try { await navigator.clipboard.writeText(pesan(p)); alert("Pesan penagihan disalin."); } catch { alert(pesan(p)); } };
-  const open_ = d.piutang.filter((p) => !p.lunas);
+/* ───────────────────────── Dokumen cetak ───────────────────────── */
+function DocHeader({ data, title }) {
+  const b = data.customBranding;
   return (
-    <div>
-      <div className="rounded-2xl bg-[#61E3FC] text-[#0f172a] p-4">
-        <p className="text-xs">Saldo Kas Bersih</p><p className="text-3xl font-extrabold">{rp(inn - out)}</p>
+    <div style={{ textAlign: 'center', marginBottom: 12 }}>
+      {data.isPro && b.logo && <img src={b.logo} alt="" style={{ height: 64, margin: '0 auto 6px' }} />}
+      <div style={{ fontSize: 18, fontWeight: 800 }}>{data.profile.businessName}</div>
+      <div>WA {data.profile.whatsapp || '-'}</div>
+      <div style={{ fontWeight: 700, marginTop: 6 }}>{title}</div>
+    </div>
+  );
+}
+const Watermark = ({ data }) => (data.isPro ? null : <div style={{ textAlign: 'center', marginTop: 16, fontSize: 10, color: '#666' }}>{WATERMARK}</div>);
+function Table({ head, rows }) {
+  const cell = { border: '1px solid #bbb', padding: '4px 6px', textAlign: 'left', verticalAlign: 'top' };
+  return (
+    <table style={{ width: '100%', borderCollapse: 'collapse', margin: '8px 0' }}>
+      <thead><tr>{head.map((h) => <th key={h} style={cell}>{h}</th>)}</tr></thead>
+      <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} style={cell}>{c}</td>)}</tr>)}</tbody>
+    </table>
+  );
+}
+const Receipt = ({ data, trx }) => (
+  <div style={{ maxWidth: 300, margin: '0 auto' }}>
+    <DocHeader data={data} title="STRUK PEMBAYARAN" />
+    <div>{fmtDate(trx.date)} · Kasir: {trx.cashier}</div>
+    <Table head={['Item', 'Qty', 'Total']} rows={trx.items.map((i) => [i.name, i.qty, rp(i.qty * i.price)])} />
+    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800 }}><span>TOTAL ({trx.method})</span><span>{rp(trx.total)}</span></div>
+    <div style={{ textAlign: 'center', marginTop: 12 }}>{data.isPro ? data.customBranding.receiptGreeting : 'Terima kasih sudah belanja!'}</div>
+    <Watermark data={data} />
+  </div>
+);
+const InvoiceDoc = ({ data, inv }) => (
+  <div>
+    <DocHeader data={data} title={`${inv.quote ? 'PENAWARAN' : 'INVOICE'} ${inv.number}`} />
+    <div>Kepada: <b>{inv.customer}</b> {inv.whatsapp && `(${inv.whatsapp})`}</div>
+    <div>Tanggal: {fmtDate(inv.date)}</div>
+    {!inv.quote && <div>Status: <b>{inv.paid ? 'LUNAS' : 'BELUM LUNAS'}</b></div>}
+    <Table head={['Item', 'Qty', 'Harga', 'Subtotal']} rows={inv.items.map((i) => [i.name, i.qty, rp(i.price), rp(i.qty * i.price)])} />
+    <div style={{ textAlign: 'right', fontSize: 16, fontWeight: 800 }}>Total: {rp(inv.total)}</div>
+    {!inv.paid && inv.dp > 0 && <div style={{ textAlign: 'right' }}>Dibayar {rp(inv.dp)} · Sisa {rp(inv.total - inv.dp)}</div>}
+    {!inv.paid && data.profile.bankAccount && <div style={{ marginTop: 8 }}>Pembayaran ke: {data.profile.bankAccount}</div>}
+    {inv.note && <div style={{ marginTop: 8 }}>Catatan: {inv.note}</div>}
+    {data.isPro && data.customBranding.invoiceNote && <div style={{ marginTop: 8 }}>{data.customBranding.invoiceNote}</div>}
+    <Watermark data={data} />
+  </div>
+);
+
+/* ───────────────────────── Modal keamanan & monetisasi ───────────────────────── */
+function VoidModal({ request, onCancel }) {
+  const [reason, setReason] = useState('');
+  const submit = (r) => { if (r.trim().length >= 3) request.apply(r.trim()); };
+  return (
+    <Modal title="Alasan Pembatalan / Void" onClose={onCancel} z="z-50">
+      <p className="text-sm">{request.action}: <b>{request.item}</b> ({rp(request.amount)})</p>
+      <div className="grid gap-2">
+        {['Salah Input Kasir', 'Pembeli Batal', 'Stok Habis'].map((r) => <Btn key={r} variant="ghost" onClick={() => submit(r)}>{r}</Btn>)}
       </div>
-      <div className="grid grid-cols-3 gap-2 mt-2">
-        {[["Pemasukan", inn], ["Pengeluaran", out], ["Piutang", hut]].map(([l, v]) => (
-          <div key={l} className={`${card} p-2.5`}><p className="text-[11px] sk-mu">{l}</p><p className="text-sm font-bold">{rp(v)}</p></div>
+      <Field label="Alasan Wajib (min. 3 karakter)"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Tulis alasan…" /></Field>
+      <Btn variant="danger" className="w-full" disabled={reason.trim().length < 3} onClick={() => submit(reason)}>Proses Void</Btn>
+    </Modal>
+  );
+}
+
+function PinModal({ onClose, onSuccess }) {
+  const { data, update, toast } = useApp();
+  const [pin, setPin] = useState('');
+  const [help, setHelp] = useState(false);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const { businessName, ownerName, ownerPin } = data.profile;
+  const type = (v) => {
+    const clean = v.replace(/\D/g, '').slice(0, 4);
+    setPin(clean); setError('');
+    if (clean.length === 4) {
+      if (clean === ownerPin) onSuccess();
+      else { setError('PIN salah'); setPin(''); }
+    }
+  };
+  const reset = () => {
+    if (!sameCode(code, resetCodeFor(businessName))) return setError('Kode reset tidak valid');
+    update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000' } }));
+    toast('PIN Owner di-reset ke 0000. Segera ganti di Pengaturan.');
+    setHelp(false); setError(''); setCode('');
+  };
+  return (
+    <Modal title={help ? 'Lupa PIN Owner' : 'Masukkan PIN Owner'} onClose={onClose} z="z-50">
+      {!help ? (
+        <>
+          <Input type="password" inputMode="numeric" autoFocus value={pin} onChange={(e) => type(e.target.value)} className="text-center text-2xl tracking-[0.6em]" aria-label="PIN Owner" />
+          {error && <p className="text-center text-sm text-red-500">{error}</p>}
+          <button type="button" className="w-full text-xs underline text-[var(--muted)]" onClick={() => { setHelp(true); setError(''); }}>Lupa PIN Owner?</button>
+        </>
+      ) : (
+        <>
+          <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin Project GERA, saya lupa PIN Owner.\nNama Usaha: ${businessName}\nNama Pemilik: ${ownerName}\nMohon Kode Reset.`)}><MessageCircle size={16} />Minta Kode Reset ke Admin via WA</Btn>
+          <Field label="Masukkan Kode Reset dari Admin (RST-...)"><Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="RST-XXXX" /></Field>
+          {error && <p className="text-sm text-red-500">{error}</p>}
+          <Btn variant="ghost" className="w-full" onClick={reset}>Reset PIN ke 0000</Btn>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function UpgradeModal({ onClose }) {
+  const { data, update, toast } = useApp();
+  const [key, setKey] = useState('');
+  const [error, setError] = useState('');
+  const { businessName, ownerName } = data.profile;
+  const activate = () => {
+    if (!sameCode(key, licenseFor(businessName))) return setError('License Key tidak cocok dengan Nama Usaha ini');
+    update((d) => ({ ...d, isPro: true }));
+    toast('Juragan Pro aktif 🎉'); onClose();
+  };
+  return (
+    <Modal title="Upgrade Juragan Pro" onClose={onClose} z="z-50">
+      <ul className="list-disc space-y-0.5 pl-5 text-xs text-[var(--muted)]">
+        {['Unlimited kategori & menu', 'QRIS & foto produk', 'Export Excel & laporan PDF', 'Tagih piutang via WA', 'Harga aplikasi online & progress BEP', 'Tanpa watermark, logo & kustomisasi penuh'].map((x) => <li key={x}>{x}</li>)}
+      </ul>
+      <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin, saya mau upgrade Juragan Pro.\nNama Usaha: ${businessName}\nNama Pemilik: ${ownerName}`)}><MessageCircle size={16} />Upgrade via WhatsApp</Btn>
+      <Field label="Masukkan License Key (GERAPRO-...)"><Input value={key} onChange={(e) => { setKey(e.target.value); setError(''); }} placeholder="GERAPRO-XXXX-XXXX" /></Field>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      <Btn variant="ghost" className="w-full" onClick={activate}>Aktifkan</Btn>
+    </Modal>
+  );
+}
+
+/* ───────────────────────── Developer Console ───────────────────────── */
+function DevConsole({ data, update, toast, onClose }) {
+  const [ok, setOk] = useState(false);
+  const [pin, setPin] = useState('');
+  const [licName, setLicName] = useState('');
+  const [rstName, setRstName] = useState('');
+  const [status, setStatus] = useState(SB_READY ? 'Mengecek…' : 'Offline Fallback (env belum diisi)');
+  useEffect(() => {
+    if (!ok || !SB_READY) return;
+    sbFetch('rpc/gera_saku_check_pro', { method: 'POST', body: JSON.stringify({ p_business_name: '__ping__', p_whatsapp: '' }) })
+      .then((r) => setStatus(r.ok ? 'Connected' : `Offline Fallback (HTTP ${r.status})`))
+      .catch(() => setStatus('Offline Fallback (jaringan)'));
+  }, [ok]);
+
+  if (!ok) {
+    return (
+      <Modal title="PIN Developer" onClose={onClose} z="z-[60]">
+        <Input type="password" inputMode="numeric" autoFocus value={pin} aria-label="PIN Developer"
+          onChange={(e) => { const v = e.target.value; setPin(v); if (v === DEV_PIN) setOk(true); }} className="text-center text-xl tracking-[0.4em]" />
+      </Modal>
+    );
+  }
+  const copy = (t) => navigator.clipboard?.writeText(t).then(() => toast('Disalin'), () => toast('Gagal menyalin'));
+  let chars = 0;
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); chars += k.length + (localStorage.getItem(k) || '').length; }
+  const kb = chars / 1024;
+
+  const inject = () => {
+    update((d) => {
+      const trx = [], cash = [], logs = [];
+      for (let i = 0; i < 20; i++) {
+        const date = new Date(Date.now() - i * 5 * 3600000).toISOString(), id = uid() + i, total = 10000 + (i % 5) * 5000;
+        trx.push({ id, date, cashier: 'QA', items: [{ id: id + 'i', productId: '', name: `Dummy ${i + 1}`, qty: 1, price: total, hpp: total / 2 }], total, method: 'Tunai', shiftId: '', voided: false, voidReason: '' });
+        cash.push({ id: 'c' + id, date, type: 'in', amount: total, hpp: total / 2, note: `Dummy ${i + 1}`, method: 'Tunai', source: 'pos', refId: id });
+        logs.push({ id: 'l' + id, date, cashier: 'QA', action: 'Void', item: `Dummy ${i + 1}`, amount: total, reason: 'Stress test' });
+      }
+      return { ...d, transactions: [...trx, ...d.transactions], cashflow: [...cash, ...d.cashflow], logs: [...logs, ...d.logs] };
+    });
+    toast('20 transaksi & log void dummy ditambahkan');
+  };
+  const H = ({ children }) => <h4 className="text-sm font-bold">{children}</h4>;
+  return (
+    <Modal title="Project GERA — Developer Console" onClose={onClose} z="z-[60]">
+      <section className={`${cardCls} space-y-2`}>
+        <H>1. License Key Generator</H>
+        <Input value={licName} onChange={(e) => setLicName(e.target.value)} placeholder="Nama Usaha pembeli" />
+        {licName.trim() && (
+          <>
+            <code className="block text-center font-bold">{licenseFor(licName)}</code>
+            <div className="grid grid-cols-2 gap-2">
+              <Btn variant="ghost" onClick={() => copy(licenseFor(licName))}><Copy size={14} />Salin Kode</Btn>
+              <Btn variant="ghost" onClick={() => copy(`Terima kasih! License Key Juragan Pro untuk ${licName.trim()}: ${licenseFor(licName)}`)}>Salin Pesan WA</Btn>
+            </div>
+          </>
+        )}
+      </section>
+      <section className={`${cardCls} space-y-2`}>
+        <H>2. PIN Reset Code Generator</H>
+        <Input value={rstName} onChange={(e) => setRstName(e.target.value)} placeholder="Nama Usaha user" />
+        {rstName.trim() && <Btn variant="ghost" className="w-full" onClick={() => copy(resetCodeFor(rstName))}><Copy size={14} />{resetCodeFor(rstName)}</Btn>}
+      </section>
+      {!data && <p className="text-xs text-[var(--muted)]">Alat 3–5 (selain Hard Reset) aktif setelah masuk ke toko.</p>}
+      {data && (
+        <>
+          <section className={`${cardCls} space-y-2`}>
+            <H>3. QA Mode Switcher ({data.isPro ? 'Pro' : 'Free'})</H>
+            <div className="grid grid-cols-2 gap-2">
+              <Btn variant="ghost" onClick={() => update((d) => ({ ...d, isPro: false }))}>Force Free</Btn>
+              <Btn onClick={() => update((d) => ({ ...d, isPro: true }))}>Force Pro</Btn>
+            </div>
+          </section>
+          <section className={`${cardCls} space-y-2`}>
+            <H>4. PIN Owner Inspector</H>
+            <p className="text-sm">PIN aktif: <b>{data.profile.ownerPin}</b></p>
+            <Btn variant="ghost" className="w-full" onClick={() => update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000' } }))}>Reset ke 0000</Btn>
+          </section>
+        </>
+      )}
+      <section className={`${cardCls} space-y-2`}>
+        <H>5. Stress-Test & Data Injector</H>
+        <Btn variant="ghost" className="w-full" disabled={!data} onClick={inject}>Inject 20 Transaksi & Log Void Dummy</Btn>
+        <Btn variant="danger" className="w-full" onClick={() => { if (window.confirm('Hapus SEMUA data Gera Saku di perangkat ini? Tidak bisa dibatalkan.')) { [KEY_USER, KEY_DEMO, KEY_SESSION, KEY_THEME, KEY_USER + '_corrupt', KEY_USER + '_v1'].forEach((k) => localStorage.removeItem(k)); window.location.reload(); } }}>Hard Reset LocalStorage</Btn>
+      </section>
+      <section className={`${cardCls} space-y-2`}>
+        <H>6. Storage & Supabase Monitor</H>
+        <p className="text-sm">Supabase: <b>{status}</b></p>
+        <p className="text-sm tabular-nums">localStorage: {kb.toFixed(1)} KB / ±5120 KB ({((kb / 5120) * 100).toFixed(1)}%)</p>
+        <Btn variant="ghost" className="w-full" onClick={() => download('gera-debug.json', JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('gera_saku')).map((k) => [k, localStorage.getItem(k)])), null, 2), 'application/json')}><Download size={14} />Download Raw Debug JSON</Btn>
+      </section>
+    </Modal>
+  );
+}
+
+function SecretTag({ onUnlock }) {
+  const ref = useRef({ n: 0, t: 0 });
+  const tap = () => {
+    const now = Date.now(), c = ref.current;
+    c.n = now - c.t < 1500 ? c.n + 1 : 1; c.t = now;
+    if (c.n >= 7) { c.n = 0; onUnlock(); }
+  };
+  return <span onClick={tap} className="select-none text-[10px] font-semibold text-[var(--muted)]">by Project GERA</span>;
+}
+
+/* ───────────────────────── Tab 1: Kasir ───────────────────────── */
+function KasirTab() {
+  const { data, update, toast, askVoid, requirePro, print } = useApp();
+  const [cat, setCat] = useState('all');
+  const [cartOpen, setCartOpen] = useState(false);
+  const [pay, setPay] = useState(null);
+  const [received, setReceived] = useState('');
+  const [receipt, setReceipt] = useState(null);
+  const [closing, setClosing] = useState(false);
+  const [history, setHistory] = useState(false);
+  const [counted, setCounted] = useState('');
+  const [form, setForm] = useState({ cashier: '', opening: '' });
+  const { shift, cart } = data;
+
+  if (!shift) {
+    const valid = form.cashier.trim() && form.opening !== '' && num(form.opening) >= 0;
+    return (
+      <div className="space-y-3">
+        <div className={`${cardCls} space-y-3`}>
+          <h2 className="font-bold">Buka Shift</h2>
+          <Field label="Nama Kasir"><Input value={form.cashier} onChange={(e) => setForm({ ...form, cashier: e.target.value })} /></Field>
+          <Field label="Modal Awal Uang di Laci"><Money value={form.opening} onChange={(v) => setForm({ ...form, opening: v })} /></Field>
+          <Btn className="w-full" disabled={!valid} onClick={() => update((d) => ({ ...d, shift: { id: uid(), cashier: form.cashier.trim(), openingCash: pos(form.opening), openedAt: new Date().toISOString() } }))}><Play size={16} />Mulai Shift</Btn>
+        </div>
+      </div>
+    );
+  }
+
+  const products = data.isPro ? data.products : data.products.slice(0, FREE_PRODUCTS);
+  const lockedCount = data.products.length - products.length;
+  const shown = products.filter((p) => cat === 'all' || p.categoryId === cat);
+  const total = cart.reduce((s, i) => s + i.qty * i.price, 0);
+  const count = cart.reduce((s, i) => s + i.qty, 0);
+  const shiftTrx = data.transactions.filter((t) => t.shiftId === shift.id);
+  const cashSales = shiftTrx.filter((t) => !t.voided && t.method === 'Tunai').reduce((s, t) => s + t.total, 0);
+  const expected = shift.openingCash + cashSales;
+  const diff = pos(counted) - expected;
+
+  const add = (p) => update((d) => {
+    const found = d.cart.find((i) => i.productId === p.id && i.price === p.price);
+    return { ...d, cart: found ? d.cart.map((i) => (i === found ? { ...i, qty: i.qty + 1 } : i)) : [...d.cart, { id: uid(), productId: p.id, name: p.name, qty: 1, price: p.price, hpp: p.hpp }] };
+  });
+  const reduce = (item, all) => {
+    const qty = all ? item.qty : 1;
+    askVoid({ action: all ? 'Hapus item' : 'Kurangi item', item: `${item.name} x${qty}`, amount: item.price * qty }, (d) => ({
+      ...d, cart: d.cart.map((i) => (i.id === item.id ? { ...i, qty: i.qty - qty } : i)).filter((i) => i.qty > 0),
+    }));
+  };
+  const resetCart = () => askVoid({ action: 'Reset keranjang', item: cart.map((i) => `${i.name} x${i.qty}`).join(', '), amount: total }, (d) => ({ ...d, cart: [] }));
+  const voidTrx = (t) => askVoid({ action: 'Void transaksi', item: t.items.map((i) => `${i.name} x${i.qty}`).join(', '), amount: t.total }, (d, reason) => ({
+    ...d,
+    transactions: d.transactions.map((x) => (x.id === t.id ? { ...x, voided: true, voidReason: reason } : x)),
+    cashflow: d.cashflow.filter((c) => c.refId !== t.id),
+  }));
+
+  const checkout = (method) => {
+    const trx = { id: uid(), date: new Date().toISOString(), cashier: shift.cashier, items: cart, total, method, shiftId: shift.id, voided: false, voidReason: '' };
+    update((d) => ({
+      ...d, cart: [],
+      transactions: [trx, ...d.transactions],
+      cashflow: [{ id: uid(), date: trx.date, type: 'in', amount: total, hpp: cart.reduce((s, i) => s + i.qty * i.hpp, 0), note: `Penjualan: ${cart.map((i) => `${i.name} x${i.qty}`).join(', ')}`, method, source: 'pos', refId: trx.id }, ...d.cashflow],
+    }));
+    setPay(null); setCartOpen(false); setReceived(''); setReceipt(trx);
+  };
+  const closeShift = () => {
+    const rekap = `REKAP SHIFT ${data.profile.businessName}\nKasir: ${shift.cashier}\nBuka: ${fmtDate(shift.openedAt)}\nTutup: ${fmtDate(Date.now())}\nTransaksi: ${shiftTrx.filter((t) => !t.voided).length} (void ${shiftTrx.filter((t) => t.voided).length})\nModal Awal: ${rp(shift.openingCash)}\nPenjualan Tunai: ${rp(cashSales)}\nEkspektasi Laci: ${rp(expected)}\nUang Fisik: ${rp(pos(counted))}\nSelisih: ${rp(diff)}`;
+    openWa(data.profile.whatsapp, rekap);
+    update((d) => ({ ...d, shift: null, shiftHistory: [{ ...shift, closedAt: new Date().toISOString(), cashSales, expected, counted: pos(counted), diff }, ...d.shiftHistory] }));
+    toast('Shift ditutup');
+  };
+
+  return (
+    <>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <p className="truncate text-xs text-[var(--muted)]">Kasir: <b className="text-[var(--text)]">{shift.cashier}</b> · Modal {rp(shift.openingCash)}</p>
+        <div className="flex gap-1">
+          <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => setHistory(true)}>Riwayat</Btn>
+          <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}>Tutup Shift</Btn>
+        </div>
+      </div>
+
+      <div className="flex gap-2 pb-20">
+        <aside className="w-24 shrink-0 space-y-1.5">
+          {[{ id: 'all', name: 'Semua' }, ...data.categories].map((c) => (
+            <button type="button" key={c.id} onClick={() => setCat(c.id)} className={`w-full break-words rounded-xl border px-2 py-3 text-xs font-semibold ${cat === c.id ? 'border-transparent bg-[var(--accent)] text-[var(--on-accent)]' : 'border-[var(--line)] bg-[var(--card)]'}`}>{c.name}</button>
+          ))}
+        </aside>
+        <div className="min-w-0 flex-1">
+          {shown.length === 0 ? <Empty icon={Coffee} title="Belum ada menu" hint="Tambahkan kategori & menu di tab HPP." /> : (
+            <div className="grid grid-cols-2 gap-2">
+              {shown.map((p) => (
+                <button type="button" key={p.id} onClick={() => add(p)} className={`${cardCls} text-left active:scale-95`}>
+                  {data.isPro && p.image ? <img src={p.image} alt="" className="mb-1.5 aspect-square w-full rounded-xl object-cover" /> : <div className="mb-1.5 flex aspect-[2/1] items-center justify-center rounded-xl bg-[var(--bg)]"><Coffee size={20} className="text-[var(--muted)]" /></div>}
+                  <p className="text-xs font-semibold leading-tight">{p.name}</p>
+                  <p className="text-sm font-bold tabular-nums">{rp(p.price)}</p>
+                </button>
+              ))}
+            </div>
+          )}
+          {lockedCount > 0 && <button type="button" onClick={() => requirePro(() => {})} className="mt-2 w-full text-xs">{lockedCount} menu terkunci <ProBadge /></button>}
+        </div>
+      </div>
+
+      {count > 0 && (
+        <div className="absolute inset-x-3 bottom-20 z-10">
+          <Btn className="w-full !justify-between !py-3 shadow-xl" onClick={() => setCartOpen(true)}><span className="flex items-center gap-2"><ShoppingCart size={18} />{count} item</span><span className="tabular-nums">{rp(total)}</span></Btn>
+        </div>
+      )}
+
+      {cartOpen && cart.length > 0 && (
+        <Modal title="Keranjang" onClose={() => setCartOpen(false)}>
+          {cart.map((i) => (
+            <div key={i.id} className="flex items-center gap-2 text-sm">
+              <div className="min-w-0 flex-1"><p className="truncate font-semibold">{i.name}</p><p className="text-xs tabular-nums text-[var(--muted)]">{rp(i.price)}</p></div>
+              <button type="button" aria-label="Kurangi" onClick={() => reduce(i)} className="rounded-lg border border-[var(--line)] p-1.5"><Minus size={14} /></button>
+              <span className="w-6 text-center tabular-nums">{i.qty}</span>
+              <button type="button" aria-label="Tambah" onClick={() => update((d) => ({ ...d, cart: d.cart.map((x) => (x.id === i.id ? { ...x, qty: x.qty + 1 } : x)) }))} className="rounded-lg border border-[var(--line)] p-1.5"><Plus size={14} /></button>
+              <button type="button" aria-label="Hapus" onClick={() => reduce(i, true)} className="p-1.5 text-red-500"><Trash2 size={16} /></button>
+            </div>
+          ))}
+          <div className="flex justify-between border-t border-[var(--line)] pt-2 text-lg font-bold tabular-nums"><span>Total</span><span>{rp(total)}</span></div>
+          <div className="grid grid-cols-3 gap-2">
+            <Btn onClick={() => setPay('Tunai')}>Tunai</Btn>
+            <Btn variant="ghost" className="!flex-col" onClick={() => requirePro(() => setPay('QRIS'))}><span className="flex items-center gap-1"><QrCode size={14} />QRIS</span>{!data.isPro && <ProBadge />}</Btn>
+            <Btn variant="ghost" onClick={() => setPay('Transfer')}>Transfer</Btn>
+          </div>
+          <Btn variant="ghost" className="w-full !text-red-500" onClick={resetCart}>Reset Keranjang</Btn>
+        </Modal>
+      )}
+
+      {pay && cart.length > 0 && (
+        <Modal title={`Bayar ${pay}`} onClose={() => setPay(null)}>
+          <p className="text-center text-3xl font-extrabold tabular-nums">{rp(total)}</p>
+          {pay === 'Tunai' && (
+            <>
+              <Field label="Uang diterima (kosongkan = uang pas)"><Money value={received} onChange={setReceived} /></Field>
+              {received !== '' && <p className={`text-center text-sm tabular-nums ${num(received) < total ? 'text-red-500' : ''}`}>{num(received) < total ? `Kurang ${rp(total - num(received))}` : `Kembalian ${rp(num(received) - total)}`}</p>}
+            </>
+          )}
+          {pay === 'QRIS' && (data.qrisImage ? <img src={data.qrisImage} alt="QRIS Toko" className="mx-auto max-h-80 rounded-2xl bg-white p-2" /> : <Empty icon={QrCode} title="Foto QRIS belum diunggah" hint="Unggah di Pengaturan Owner." />)}
+          {pay === 'Transfer' && <p className={`${cardCls} text-center text-sm`}>{data.profile.bankAccount || 'No. rekening belum diisi (Pengaturan Owner).'}</p>}
+          <Btn className="w-full" disabled={(pay === 'Tunai' && received !== '' && num(received) < total) || (pay === 'QRIS' && !data.qrisImage)} onClick={() => checkout(pay)}>Pembayaran Diterima</Btn>
+        </Modal>
+      )}
+
+      {receipt && (
+        <Modal title="Transaksi Berhasil" onClose={() => setReceipt(null)}>
+          <div className="rounded-2xl bg-white p-3 text-xs text-black"><Receipt data={data} trx={receipt} /></div>
+          <Btn className="w-full" onClick={() => print(<Receipt data={data} trx={receipt} />)}><Printer size={16} />Cetak Struk</Btn>
+        </Modal>
+      )}
+
+      {history && (
+        <Modal title="Transaksi Shift Ini" onClose={() => setHistory(false)}>
+          {shiftTrx.length === 0 && <Empty icon={FileText} title="Belum ada transaksi" hint="Transaksi shift ini tampil di sini." />}
+          {shiftTrx.map((t) => (
+            <div key={t.id} className={`${cardCls} flex items-center justify-between gap-2 text-xs`}>
+              <div className="min-w-0">
+                <p className="truncate font-semibold">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
+                <p className="tabular-nums text-[var(--muted)]">{fmtDate(t.date)} · {t.method} · {rp(t.total)}</p>
+                {t.voided && <p className="text-red-500">VOID: {t.voidReason}</p>}
+              </div>
+              {!t.voided && <Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => voidTrx(t)}>Void</Btn>}
+            </div>
+          ))}
+        </Modal>
+      )}
+
+      {closing && (
+        <Modal title="Tutup Shift" onClose={() => setClosing(false)}>
+          <div className="space-y-1 text-sm tabular-nums">
+            <p className="flex justify-between"><span>Modal Awal</span><b>{rp(shift.openingCash)}</b></p>
+            <p className="flex justify-between"><span>Penjualan Tunai</span><b>{rp(cashSales)}</b></p>
+            <p className="flex justify-between border-t border-[var(--line)] pt-1"><span>Ekspektasi Uang Laci</span><b>{rp(expected)}</b></p>
+          </div>
+          <Field label="Uang fisik di laci"><Money value={counted} onChange={setCounted} /></Field>
+          {counted !== '' && <p className={`text-center font-bold ${diff === 0 ? 'text-emerald-500' : 'text-red-500'}`}>{diff === 0 ? 'Pas ✓' : `Selisih ${diff > 0 ? 'lebih' : 'kurang'} ${rp(Math.abs(diff))}`}</p>}
+          <Btn className="w-full" disabled={counted === ''} onClick={closeShift}><MessageCircle size={16} />Tutup & Kirim Rekap WA</Btn>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/* ───────────────────────── Tab 2: Kas & Piutang ───────────────────────── */
+const PERIODS = { today: 'Hari ini', 7: '7 hari', 30: '30 hari', all: 'Semua' };
+const inPeriod = (date, p) => p === 'all' || (p === 'today' ? isToday(date) : Date.now() - new Date(date) <= Number(p) * 86400000);
+
+function PagedList({ title, items, period, render, emptyHint }) {
+  const { data, requirePro } = useApp();
+  const [size, setSize] = useState(5);
+  const [page, setPage] = useState(1);
+  const per = data.isPro ? size : 5;
+  const list = items.filter((x) => inPeriod(x.date, period)).sort((a, b) => b.date.localeCompare(a.date));
+  const pages = Math.max(1, Math.ceil(list.length / per));
+  const cur = Math.min(page, pages);
+  const start = Math.max(1, Math.min(cur - 1, pages - 2));
+  const nums = Array.from({ length: Math.min(3, pages) }, (_, i) => start + i);
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-bold">{title}</h3>
+        <div className="flex items-center gap-1 text-xs">
+          {[5, 10].map((n) => (
+            <button type="button" key={n} onClick={() => (n === 10 ? requirePro(() => { setSize(10); setPage(1); }) : (setSize(5), setPage(1)))} className={`rounded-lg border border-[var(--line)] px-2 py-1 ${per === n ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{n}{n === 10 && !data.isPro && ' 🔒'}</button>
+          ))}
+        </div>
+      </div>
+      {list.length === 0 ? <Empty icon={FileText} title="Belum ada data" hint={emptyHint} /> : list.slice((cur - 1) * per, cur * per).map(render)}
+      {pages > 1 && (
+        <nav className="flex items-center justify-center gap-1">
+          <button type="button" aria-label="Sebelumnya" disabled={cur === 1} onClick={() => setPage(cur - 1)} className="p-1.5 disabled:opacity-30"><ChevronLeft size={16} /></button>
+          {nums.map((n) => <button type="button" key={n} onClick={() => setPage(n)} className={`h-7 w-7 rounded-lg text-xs ${n === cur ? 'bg-[var(--accent)] text-[var(--on-accent)]' : 'border border-[var(--line)]'}`}>{n}</button>)}
+          <button type="button" aria-label="Berikutnya" disabled={cur === pages} onClick={() => setPage(cur + 1)} className="p-1.5 disabled:opacity-30"><ChevronRight size={16} /></button>
+        </nav>
+      )}
+    </section>
+  );
+}
+
+/* Tandai piutang lunas: masuk kas + sinkron status invoice */
+const settle = (d, r, method) => ({
+  ...d,
+  receivables: d.receivables.map((x) => (x.id === r.id ? { ...x, paid: true } : x)),
+  invoices: d.invoices.map((x) => (x.id === r.invoiceId ? { ...x, paid: true } : x)),
+  cashflow: [{ id: uid(), date: new Date().toISOString(), type: 'in', amount: r.amount, hpp: r.hpp || 0, note: `Pelunasan ${r.name}`, method, source: r.invoiceId ? 'invoice' : 'piutang', refId: r.invoiceId || r.id }, ...d.cashflow],
+});
+const todayStats = (data) => {
+  const rows = data.cashflow.filter((c) => isToday(c.date));
+  const omzet = rows.filter((c) => c.type === 'in' && c.source !== 'manual').reduce((s, c) => s + c.amount, 0);
+  const hpp = rows.filter((c) => c.type === 'in').reduce((s, c) => s + c.hpp, 0);
+  const out = rows.filter((c) => c.type === 'out').reduce((s, c) => s + c.amount, 0);
+  return { omzet, profit: omzet - hpp - out };
+};
+
+function KasTab() {
+  const { data, update, requirePro, print, toast } = useApp();
+  const [period, setPeriod] = useState('all');
+  const [modal, setModal] = useState(null);
+  const [f, setF] = useState({ type: 'out', amount: '', note: '', method: 'Tunai', name: '', whatsapp: '' });
+  const { omzet, profit } = todayStats(data);
+  const balance = data.cashflow.reduce((s, c) => s + (c.type === 'in' ? c.amount : -c.amount), 0);
+  const unpaid = data.receivables.filter((r) => !r.paid);
+  const debt = unpaid.reduce((s, r) => s + r.amount, 0);
+  const rows = data.cashflow.filter((c) => inPeriod(c.date, period));
+  const logs = data.logs.filter((l) => inPeriod(l.date, period));
+
+  const open = (m) => { setF({ type: 'out', amount: '', note: '', method: 'Tunai', name: '', whatsapp: '' }); setModal(m); };
+  const save = () => {
+    const base = { id: uid(), date: new Date().toISOString(), amount: pos(f.amount), hpp: 0 };
+    if (modal === 'cash') update((d) => ({ ...d, cashflow: [{ ...base, type: f.type, note: f.note.trim() || '-', method: f.method, source: 'manual', refId: '' }, ...d.cashflow] }));
+    else update((d) => ({ ...d, receivables: [{ ...base, name: f.name.trim(), whatsapp: f.whatsapp, note: f.note, paid: false, invoiceId: '' }, ...d.receivables] }));
+    setModal(null); toast('Tersimpan');
+  };
+  const exportCsv = () => {
+    const lines = [
+      ['ARUS KAS'], ['Waktu', 'Tipe', 'Keterangan', 'Metode', 'Nominal'], ...rows.map((c) => [fmtDate(c.date), c.type === 'in' ? 'Masuk' : 'Keluar', c.note, c.method, c.amount]),
+      [], ['LOG VOID'], ['Waktu', 'Kasir', 'Aksi', 'Item', 'Nominal', 'Alasan'], ...logs.map((l) => [fmtDate(l.date), l.cashier, l.action, l.item, l.amount, l.reason]),
+      [], ['PIUTANG BELUM LUNAS'], ['Nama', 'Nominal', 'Catatan'], ...unpaid.map((r) => [r.name, r.amount, r.note]),
+    ];
+    download(`laporan-${dayKey(Date.now())}.csv`, '﻿' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+  };
+  const printReport = () => print(
+    <div>
+      <DocHeader data={data} title={`LAPORAN KEUANGAN (${PERIODS[period]})`} />
+      <Table head={['Saldo Bersih', 'Omzet Hari Ini', 'Laba Riil Hari Ini', 'Total Piutang']} rows={[[rp(balance), rp(omzet), rp(profit), rp(debt)]]} />
+      <b>Arus Kas</b>
+      <Table head={['Waktu', 'Keterangan', 'Metode', 'Masuk', 'Keluar']} rows={rows.map((c) => [fmtDate(c.date), c.note, c.method, c.type === 'in' ? rp(c.amount) : '', c.type === 'out' ? rp(c.amount) : ''])} />
+      <b>Log Void</b>
+      <Table head={['Waktu', 'Kasir', 'Item', 'Nominal', 'Alasan']} rows={logs.map((l) => [fmtDate(l.date), l.cashier, `${l.action}: ${l.item}`, rp(l.amount), l.reason])} />
+      <Watermark data={data} />
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-2">
+        {[['Saldo Bersih', balance], ['Omzet Hari Ini', omzet], ['Laba Riil Hari Ini', profit], ['Total Piutang', debt]].map(([l, v]) => (
+          <div key={l} className={cardCls}><p className="text-xs text-[var(--muted)]">{l}</p><p className="text-lg font-extrabold tabular-nums">{rp(v)}</p></div>
         ))}
       </div>
-      <div className="grid grid-cols-3 gap-2 mt-3">
-        <Prim onClick={() => open("in")}><ArrowDownCircle size={16} />Masuk</Prim>
-        <Ghost onClick={() => open("out")}><ArrowUpCircle size={16} />Keluar</Ghost>
-        <Ghost onClick={() => open("piutang")}><Clock size={16} />Piutang</Ghost>
+      <div className="grid grid-cols-2 gap-2">
+        <Btn onClick={() => open('cash')}><Plus size={14} />Catat Kas</Btn>
+        <Btn variant="ghost" onClick={() => open('debt')}><Plus size={14} />Catat Piutang</Btn>
+        <Btn variant="ghost" onClick={() => requirePro(exportCsv)}><Download size={14} />Excel (.CSV){!data.isPro && <ProBadge />}</Btn>
+        <Btn variant="ghost" onClick={() => requirePro(printReport)}><Printer size={14} />PDF{!data.isPro && <ProBadge />}</Btn>
       </div>
-      <div className="grid grid-cols-2 gap-2 mt-3">
-        <div className={`${card} p-2.5`}><p className="text-[11px] sk-mu">Omzet Hari Ini</p><p className="text-sm font-bold">{rp(td.reduce((s, t) => s + t.total, 0))}</p></div>
-        <div className={`${card} p-2.5`}><p className="text-[11px] sk-mu">Laba Bersih Hari Ini</p><p className="text-sm font-bold text-emerald-600">{rp(td.reduce((s, t) => s + t.laba, 0))}</p></div>
-      </div>
-      <Title>Piutang Belum Dibayar</Title>
-      {open_.length === 0 ? <Empty icon={Clock} title="Belum ada piutang" desc="Catat tagihan pelanggan supaya tidak ada yang lupa ditagih." /> : (
-        <div className="space-y-2">{open_.map((p) => (
-          <div key={p.id} className={`${card} p-3`}>
-            <div className="flex justify-between"><div><p className="font-semibold text-sm">{p.nama}</p><p className="text-xs sk-mu">{p.ket}</p></div><p className="font-bold text-sm">{rp(p.nominal)}</p></div>
-            <p className={`text-xs mt-1 ${p.tempo < iso() ? "text-red-600 font-semibold" : "sk-mu"}`}>{p.tempo < iso() ? "Lewat tempo: " : "Jatuh tempo: "}{tgl(p.tempo)}</p>
-            <div className="flex gap-2 mt-2">
-              <Prim className="flex-1" onClick={() => tagih(p)}><Send size={14} />Tagih Sopan via WA</Prim>
-              <Ghost onClick={() => salin(p)} aria-label="Salin pesan"><Copy size={14} /></Ghost>
-              <Ghost onClick={() => lunasi(p)}>Tandai Lunas</Ghost>
-              <Ghost onClick={() => confirm("Hapus piutang ini?") && upd((x) => ({ piutang: x.piutang.filter((q) => q.id !== p.id) }))}><Trash2 size={14} /></Ghost>
+
+      <section className="space-y-2">
+        <h3 className="text-sm font-bold">Piutang Belum Lunas</h3>
+        {unpaid.length === 0 && <Empty icon={Wallet} title="Tidak ada piutang" hint="Semua tagihan sudah beres." />}
+        {unpaid.map((r) => (
+          <div key={r.id} className={`${cardCls} space-y-2 text-xs`}>
+            <div className="flex justify-between gap-2"><div><p className="font-semibold">{r.name}</p><p className="text-[var(--muted)]">{fmtDate(r.date)} {r.note && `· ${r.note}`}</p></div><b className="tabular-nums">{rp(r.amount)}</b></div>
+            <div className="grid grid-cols-3 gap-1">
+              <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => requirePro(() => (r.whatsapp ? openWa(r.whatsapp, `Halo Kak ${r.name}, semoga sehat selalu. Kami dari ${data.profile.businessName} izin mengingatkan tagihan sebesar ${rp(r.amount)}${r.note ? ` (${r.note})` : ''}.${data.profile.bankAccount ? ` Pembayaran bisa ke ${data.profile.bankAccount}.` : ''} Terima kasih banyak 🙏`) : toast('Nomor WA pelanggan kosong')))}>Tagih WA{!data.isPro && ' 🔒'}</Btn>
+              <Btn className="!py-1.5 !text-xs" onClick={() => update((d) => settle(d, r, 'Tunai'))}>Lunas Tunai</Btn>
+              <Btn className="!py-1.5 !text-xs" onClick={() => update((d) => settle(d, r, 'Transfer'))}>Lunas Transfer</Btn>
             </div>
-          </div>))}</div>
-      )}
-      <Title>Log Aktivitas / Void Kasir</Title>
-      {(d.log || []).length === 0 ? <p className="text-xs sk-mu">Belum ada pembatalan atau reset di kasir.</p> : (
-        <div className="space-y-1.5">{d.log.slice(0, 30).map((l) => (
-          <div key={l.id} className="sk-bg border sk-bd rounded-xl px-3 py-2 text-xs"><p className="font-semibold">{l.aksi}</p><p className="sk-mu">{l.detail}</p><p className="text-[11px] sk-mu">{l.waktu}</p></div>))}</div>
-      )}
-      <Title>Riwayat Kas</Title>
-      {d.kas.length === 0 ? <Empty icon={Wallet} title="Rp 0, belum ada transaksi" desc="Catat uang masuk atau keluar pertamamu."><Prim className="mx-auto" onClick={() => open("in")}><Plus size={16} />Catat Uang Masuk</Prim></Empty> : (
-        <div className="space-y-1.5">{d.kas.slice(0, 40).map((k) => (
-          <div key={k.id} className="flex items-center justify-between sk-bg border sk-bd rounded-xl px-3 py-2">
-            <div><p className="text-sm">{k.ket}</p><p className="text-[11px] sk-mu">{tgl(k.tgl)}</p></div>
-            <div className="flex items-center gap-2"><p className={`text-sm font-bold ${k.tipe === "in" ? "text-emerald-600" : "text-red-600"}`}>{k.tipe === "in" ? "+" : "-"}{rp(k.nominal)}</p>
-              <button onClick={() => upd((x) => ({ kas: x.kas.filter((q) => q.id !== k.id), trx: (x.trx || []).filter((t) => t.id !== k.trxId), log: [logOf(k.trxId ? "Void transaksi kasir" : "Hapus catatan kas", `${k.ket} ${rp(k.nominal)}`), ...(x.log || [])] }))} aria-label="Hapus"><Trash2 size={13} className="sk-mu" /></button></div>
-          </div>))}</div>
-      )}
-      {m && (
-        <Modal title={m === "in" ? "Catat Uang Masuk" : m === "out" ? "Catat Uang Keluar" : "Catat Piutang Pelanggan"} onClose={() => setM(null)}>
-          {m === "piutang" && <><F l="Nama Pelanggan"><input className={inp} value={f.nama || ""} onChange={(e) => setF({ ...f, nama: e.target.value })} /></F>
-            <F l="Nomor WA"><input className={inp} inputMode="tel" placeholder="08123456789" value={f.wa || ""} onChange={(e) => setF({ ...f, wa: e.target.value })} /></F></>}
-          <F l="Nominal (Rp)"><input className={inp} type="number" inputMode="numeric" value={f.nominal || ""} onChange={(e) => setF({ ...f, nominal: e.target.value })} /></F>
-          <F l="Keterangan"><input className={inp} value={f.ket || ""} onChange={(e) => setF({ ...f, ket: e.target.value })} /></F>
-          {m === "piutang" ? <F l="Jatuh Tempo"><input className={inp} type="date" value={f.tempo} onChange={(e) => setF({ ...f, tempo: e.target.value })} /></F>
-            : <F l="Tanggal"><input className={inp} type="date" value={f.tgl} onChange={(e) => setF({ ...f, tgl: e.target.value })} /></F>}
-          <Prim className="w-full" onClick={submit}>Simpan</Prim>
+          </div>
+        ))}
+      </section>
+
+      <div className="flex gap-1">
+        {['today', '7', '30', 'all'].map((p) => <button type="button" key={p} onClick={() => setPeriod(p)} className={`flex-1 rounded-xl border border-[var(--line)] py-1.5 text-xs font-semibold ${period === p ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{PERIODS[p]}</button>)}
+      </div>
+      <PagedList key={'k' + period} title="Riwayat Arus Kas" items={data.cashflow} period={period} emptyHint="Penjualan & kas manual muncul di sini." render={(c) => (
+        <div key={c.id} className={`${cardCls} flex justify-between gap-2 text-xs`}>
+          <div className="min-w-0"><p className="truncate font-semibold">{c.note}</p><p className="text-[var(--muted)]">{fmtDate(c.date)} · {c.method}</p></div>
+          <b className={`shrink-0 tabular-nums ${c.type === 'in' ? 'text-emerald-500' : 'text-red-500'}`}>{c.type === 'in' ? '+' : '-'}{rp(c.amount)}</b>
+        </div>
+      )} />
+      <PagedList key={'l' + period} title="Log Aktivitas / Void" items={data.logs} period={period} emptyHint="Setiap void tercatat otomatis." render={(l) => (
+        <div key={l.id} className={`${cardCls} text-xs`}>
+          <div className="flex justify-between gap-2"><b>{l.action}: {l.item}</b><span className="shrink-0 tabular-nums">{rp(l.amount)}</span></div>
+          <p className="text-[var(--muted)]">{fmtDate(l.date)} · {l.cashier}</p>
+          <p className="text-amber-500">Alasan: {l.reason}</p>
+        </div>
+      )} />
+
+      {modal && (
+        <Modal title={modal === 'cash' ? 'Catat Kas' : 'Catat Piutang'} onClose={() => setModal(null)}>
+          {modal === 'cash' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <select className={inputCls} value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="out">Keluar</option><option value="in">Masuk</option></select>
+              <select className={inputCls} value={f.method} onChange={(e) => setF({ ...f, method: e.target.value })}><option>Tunai</option><option>Transfer</option></select>
+            </div>
+          ) : (
+            <>
+              <Field label="Nama pelanggan"><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+              <Field label="No. WA"><Input inputMode="tel" value={f.whatsapp} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} /></Field>
+            </>
+          )}
+          <Field label="Nominal"><Money value={f.amount} onChange={(v) => setF({ ...f, amount: v })} /></Field>
+          <Field label="Keterangan"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+          <Btn className="w-full" disabled={!(num(f.amount) > 0) || (modal === 'debt' && !f.name.trim())} onClick={save}>Simpan</Btn>
         </Modal>
       )}
     </div>
   );
 }
 
-/* ===== Tab 2: Invoice ===== */
-function Doc({ inv, pr, onClose }) {
-  return (
-    <div style={THEMES.light} className="no-clip fixed inset-0 z-50 sk-bg sk-tx overflow-auto">
-      <style>{`@media print{body *{visibility:hidden}#print-area,#print-area *{visibility:visible}#print-area{position:absolute;left:0;top:0;width:100%}.no-clip{position:static!important;overflow:visible!important}}`}</style>
-      <div className="print:hidden sticky top-0 sk-bg border-b sk-bd p-3 flex gap-2 max-w-md mx-auto">
-        <Prim className="flex-1" onClick={() => window.print()}><Printer size={16} />Cetak / Simpan PDF</Prim>
-        <Ghost onClick={onClose}><X size={16} />Tutup</Ghost>
-      </div>
-      <div id="print-area" className="max-w-md mx-auto p-6 sk-tx">
-        <div className="flex justify-between items-start border-b-2 border-[#61E3FC] pb-3">
-          <div><h1 className="text-xl font-extrabold">{pr.usaha}</h1><p className="text-xs sk-mu">{pr.pemilik}</p></div>
-          <div className="text-right"><p className="font-bold">{inv.jenis === "quotation" ? "PENAWARAN" : "INVOICE"}</p><p className="text-xs">{inv.no}</p><p className="text-xs sk-mu">{tgl(inv.tgl)}</p></div>
-        </div>
-        <p className="text-xs sk-mu mt-3">Ditagihkan kepada</p><p className="font-semibold">{inv.klien}</p>
-        <table className="w-full text-sm mt-4"><thead><tr className="text-left text-xs sk-mu border-b"><th className="py-1">Item</th><th>Qty</th><th className="text-right">Harga</th><th className="text-right">Jumlah</th></tr></thead>
-          <tbody>{inv.items.map((i, k) => (<tr key={k} className="border-b sk-bd"><td className="py-1.5">{i.nama}</td><td>{i.qty}</td><td className="text-right">{rp(i.harga)}</td><td className="text-right">{rp(i.qty * i.harga)}</td></tr>))}</tbody></table>
-        <div className="text-sm mt-3 ml-auto w-3/4 space-y-1">
-          <div className="flex justify-between font-bold"><span>Total</span><span>{rp(inv.total)}</span></div>
-          <div className="flex justify-between"><span>Dibayar</span><span>{rp(inv.dp)}</span></div>
-          <div className="flex justify-between font-bold bg-[#61E3FC]/30 px-1 rounded"><span>Sisa Tagihan</span><span>{rp(inv.total - inv.dp)}</span></div>
-        </div>
-        <p className="mt-4 text-sm font-bold">{inv.status === "quotation" ? "Berlaku sampai " + tgl(inv.tempo) : inv.status === "lunas" ? "LUNAS" : "BELUM LUNAS, jatuh tempo " + tgl(inv.tempo)}</p>
-        <div className="mt-6 text-xs border-t pt-3"><p className="sk-mu">Pembayaran ke:</p><p className="font-semibold">{pr.rek || "-"}</p><p>a.n. {pr.pemilik}</p><p className="mt-3 sk-mu">Terima kasih atas kepercayaannya.</p><p className="mt-4 text-[10px] sk-mu">Dibuat dengan Gera Saku by Project GERA</p></div>
-      </div>
-    </div>
-  );
-}
+/* ───────────────────────── Tab 3: Invoice ───────────────────────── */
+function InvoiceTab() {
+  const { data, update, toast, print } = useApp();
+  const blank = { customer: '', whatsapp: '', note: '', paid: false, items: [] };
+  const [f, setF] = useState(blank);
+  const [manual, setManual] = useState({ name: '', price: '', qty: '1' });
+  const total = f.items.reduce((s, i) => s + i.qty * i.price, 0);
+  const addItem = (item) => setF((x) => ({ ...x, items: [...x.items, { id: uid(), ...item }] }));
 
-function Inv({ d, upd, pr }) {
-  const blank = () => ({ klien: "", wa: "", tgl: iso(), tempo: iso(7), items: [], status: "lunas", dp: "", jenis: "invoice" });
-  const [m, setM] = useState(false); const [view, setView] = useState(null); const [f, setF] = useState(blank());
-  const total = f.items.reduce((s, i) => s + num(i.qty) * num(i.harga), 0);
-  const addP = (id) => { const p = d.produk.find((x) => x.id === id); if (p) setF((s) => ({ ...s, items: [...s.items, { nama: p.nama, qty: 1, harga: p.harga }] })); };
-  const setI = (i, k, v) => setF((s) => ({ ...s, items: s.items.map((x, j) => (j === i ? { ...x, [k]: v } : x)) }));
-  const submit = () => {
-    if (!f.klien.trim() || !f.items.length || total <= 0) return;
-    const q = f.jenis === "quotation";
-    const no = `${q ? "QUO" : "INV"}-${iso().slice(0, 7).replace("-", "")}-${String(d.invoice.length + 1).padStart(3, "0")}`;
-    const dp = f.status === "lunas" ? total : Math.min(num(f.dp), total);
-    const lunas = dp >= total;
-    const inv = { id: uid(), no, tgl: f.tgl, klien: f.klien, wa: f.wa, tempo: f.tempo, items: f.items.map((i) => ({ ...i, qty: num(i.qty), harga: num(i.harga) })), status: q ? "quotation" : lunas ? "lunas" : "belum", jenis: f.jenis, dp, total };
-    upd((x) => ({
-      invoice: [inv, ...x.invoice],
-      kas: !q && dp > 0 ? [{ id: uid(), tgl: f.tgl, tipe: "in", ket: `${lunas ? "Invoice" : "DP Invoice"} ${no} - ${f.klien}`, nominal: dp }, ...x.kas] : x.kas,
-      piutang: !q && !lunas ? [{ id: uid(), nama: f.klien, wa: f.wa, nominal: total - dp, tempo: f.tempo, ket: "Invoice " + no, lunas: false, invId: inv.id }, ...x.piutang] : x.piutang,
+  const save = () => {
+    const date = new Date().toISOString();
+    const inv = { id: uid(), number: `INV-${dayKey(date).replace(/-/g, '')}-${String(data.invoices.length + 1).padStart(3, '0')}`, date, customer: f.customer.trim(), whatsapp: f.whatsapp, items: f.items, total, paid: f.paid, note: f.note };
+    const hpp = f.items.reduce((s, i) => s + i.qty * i.hpp, 0);
+    update((d) => ({
+      ...d,
+      invoices: [inv, ...d.invoices],
+      cashflow: inv.paid ? [{ id: uid(), date, type: 'in', amount: total, hpp, note: `${inv.number} ${inv.customer}`, method: 'Transfer', source: 'invoice', refId: inv.id }, ...d.cashflow] : d.cashflow,
+      receivables: inv.paid ? d.receivables : [{ id: uid(), date, name: inv.customer, whatsapp: inv.whatsapp, amount: total, hpp, note: inv.number, paid: false, invoiceId: inv.id }, ...d.receivables],
     }));
-    setM(false); setF(blank());
+    setF(blank); toast(inv.paid ? 'Invoice lunas masuk Kas' : 'Invoice masuk Piutang');
   };
+
   return (
-    <div>
-      <Prim className="w-full" onClick={() => setM(true)}><Plus size={16} />Buat Invoice Baru</Prim>
-      <Title>Daftar Invoice</Title>
-      {d.invoice.length === 0 ? <Empty icon={FileText} title="0 invoice" desc="Buat invoice pertama. Item bisa ditarik dari daftar produk HPP." /> : (
-        <div className="space-y-2">{d.invoice.map((i) => (
-          <div key={i.id} className={`${card} p-3`}>
-            <div className="flex justify-between"><div><p className="font-semibold text-sm">{i.klien}</p><p className="text-xs sk-mu">{i.no} · {tgl(i.tgl)}</p></div>
-              <div className="text-right"><p className="font-bold text-sm">{rp(i.total)}</p><span className={`text-[11px] px-2 py-0.5 rounded-full ${i.status === "lunas" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{i.status === "lunas" ? "Lunas" : i.status === "quotation" ? "Penawaran" : "Belum lunas"}</span></div></div>
-            <div className="flex gap-2 mt-2"><Prim className="flex-1" onClick={() => setView(i)}><Printer size={14} />Lihat &amp; Cetak PDF</Prim>
-              <Ghost onClick={() => confirm("Hapus invoice? Catatan kas/piutang tidak ikut terhapus.") && upd((x) => ({ invoice: x.invoice.filter((q) => q.id !== i.id) }))}><Trash2 size={14} /></Ghost></div>
-          </div>))}</div>
-      )}
-      {view && <Doc inv={view} pr={pr} onClose={() => setView(null)} />}
-      {m && (
-        <Modal title="Invoice / Penawaran Baru" onClose={() => setM(false)}>
-          <div className="grid grid-cols-2 gap-2">{[["invoice", "Invoice (Tagihan)"], ["quotation", "Quotation (Penawaran)"]].map(([v, l]) => (
-            <button key={v} onClick={() => setF({ ...f, jenis: v })} className={`py-2 rounded-xl text-sm border ${f.jenis === v ? "bg-[#61E3FC] text-[#0f172a] border-[#61E3FC] font-semibold" : "sk-bg sk-bd"}`}>{l}</button>))}</div>
-          <F l="Nama Klien"><input className={inp} value={f.klien} onChange={(e) => setF({ ...f, klien: e.target.value })} /></F>
-          <div className="grid grid-cols-2 gap-2">
-            <F l="Tanggal"><input className={inp} type="date" value={f.tgl} onChange={(e) => setF({ ...f, tgl: e.target.value })} /></F>
-            <F l="Nomor WA Klien"><input className={inp} inputMode="tel" value={f.wa} onChange={(e) => setF({ ...f, wa: e.target.value })} /></F>
+    <div className="space-y-3">
+      <div className={`${cardCls} space-y-2`}>
+        <h2 className="font-bold">Buat Invoice / Penawaran</h2>
+        <Input placeholder="Nama pelanggan" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} />
+        <Input placeholder="No. WA (opsional)" inputMode="tel" value={f.whatsapp} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} />
+        <select className={inputCls} value="" onChange={(e) => { const p = data.products.find((x) => x.id === e.target.value); if (p) addItem({ productId: p.id, name: p.name, price: p.price, hpp: p.hpp, qty: 1 }); }}>
+          <option value="">+ Tambah dari produk HPP…</option>
+          {(data.isPro ? data.products : data.products.slice(0, FREE_PRODUCTS)).map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}
+        </select>
+        <div className="flex gap-1">
+          <Input placeholder="Item manual" value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} />
+          <Money placeholder="Harga" className="!w-24" value={manual.price} onChange={(v) => setManual({ ...manual, price: v })} />
+          <Money placeholder="Qty" className="!w-16" value={manual.qty} onChange={(v) => setManual({ ...manual, qty: v })} />
+          <Btn aria-label="Tambah item manual" disabled={!manual.name.trim() || !(num(manual.qty) > 0)} onClick={() => { addItem({ productId: '', name: manual.name.trim(), price: pos(manual.price), hpp: 0, qty: pos(manual.qty) }); setManual({ name: '', price: '', qty: '1' }); }}><Plus size={14} /></Btn>
+        </div>
+        {f.items.map((i) => (
+          <div key={i.id} className="flex items-center justify-between gap-2 text-sm">
+            <span className="min-w-0 flex-1 truncate">{i.name} × {i.qty}</span><span className="tabular-nums">{rp(i.qty * i.price)}</span>
+            <button type="button" aria-label="Hapus" onClick={() => setF({ ...f, items: f.items.filter((x) => x.id !== i.id) })} className="text-red-500"><Trash2 size={14} /></button>
           </div>
-          <p className="text-xs sk-mu">Item</p>
-          {f.items.map((i, k) => (
-            <div key={k} className="grid grid-cols-[1fr_56px_90px_24px] gap-1.5 items-center">
-              <input className={inp} placeholder="Nama item" value={i.nama} onChange={(e) => setI(k, "nama", e.target.value)} />
-              <input className={inp} type="number" value={i.qty} onChange={(e) => setI(k, "qty", e.target.value)} />
-              <input className={inp} type="number" value={i.harga} onChange={(e) => setI(k, "harga", e.target.value)} />
-              <button onClick={() => setF((s) => ({ ...s, items: s.items.filter((_, j) => j !== k) }))}><X size={16} /></button>
-            </div>))}
-          <div className="flex gap-2">
-            <select className={inp} value="" onChange={(e) => addP(e.target.value)}><option value="">+ Tambah dari produk HPP</option>{d.produk.map((p) => <option key={p.id} value={p.id}>{p.nama} ({rp(p.harga)})</option>)}</select>
-            <Ghost className="shrink-0" onClick={() => setF((s) => ({ ...s, items: [...s.items, { nama: "", qty: 1, harga: 0 }] }))}>Manual</Ghost>
+        ))}
+        <p className="flex justify-between font-bold tabular-nums"><span>Total</span><span>{rp(total)}</span></p>
+        <Input placeholder="Catatan invoice" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+        <div className="grid grid-cols-2 gap-2">
+          <Btn variant={f.paid ? 'ghost' : 'primary'} onClick={() => setF({ ...f, paid: false })}>Belum Lunas</Btn>
+          <Btn variant={f.paid ? 'primary' : 'ghost'} onClick={() => setF({ ...f, paid: true })}>Lunas</Btn>
+        </div>
+        <Btn className="w-full" disabled={!f.customer.trim() || !f.items.length || total <= 0} onClick={save}>Simpan Invoice</Btn>
+      </div>
+      {data.invoices.length === 0 && <Empty icon={FileText} title="Belum ada invoice" hint="Invoice tersimpan tampil di sini." />}
+      {data.invoices.map((inv) => (
+        <div key={inv.id} className={`${cardCls} flex items-center justify-between gap-2 text-xs`}>
+          <div className="min-w-0">
+            <p className="truncate font-semibold">{inv.number} · {inv.customer}</p>
+            <p className="tabular-nums">{rp(inv.total)} · <span className={inv.paid ? 'text-emerald-500' : 'text-amber-500'}>{inv.quote ? 'Penawaran' : inv.paid ? 'Lunas' : 'Belum Lunas'}</span></p>
           </div>
-          <F l="Status Pembayaran">
-            <div className="grid grid-cols-2 gap-2">{[["lunas", "Lunas"], ["belum", "Belum Lunas / DP"]].map(([v, l]) => (
-              <button key={v} onClick={() => setF({ ...f, status: v })} className={`py-2 rounded-xl text-sm border ${f.status === v ? "bg-[#61E3FC] text-[#0f172a] border-[#61E3FC] font-semibold" : "sk-bg sk-bd"}`}>{l}</button>))}</div>
-          </F>
-          {f.status === "belum" && <div className="grid grid-cols-2 gap-2">
-            <F l="DP Dibayar (Rp, boleh 0)"><input className={inp} type="number" value={f.dp} onChange={(e) => setF({ ...f, dp: e.target.value })} /></F>
-            <F l="Jatuh Tempo"><input className={inp} type="date" value={f.tempo} onChange={(e) => setF({ ...f, tempo: e.target.value })} /></F></div>}
-          <div className="flex justify-between font-bold text-sm"><span>Total</span><span>{rp(total)}</span></div>
-          <p className="text-[11px] sk-mu">{f.status === "lunas" ? "Total otomatis masuk Kas Masuk." : "DP masuk Kas Masuk, sisanya otomatis jadi Piutang."}</p>
-          <Prim className="w-full" onClick={submit}>Simpan Invoice</Prim>
-        </Modal>
-      )}
+          <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => print(<InvoiceDoc data={data} inv={inv} />)}><Printer size={14} />PDF</Btn>
+        </div>
+      ))}
     </div>
   );
 }
 
-/* ===== Tab 3: HPP ===== */
-function Hpp({ d, upd }) {
-  const [b, setB] = useState({ nama: "", harga: "", qty: "", satuan: "gram" });
-  const [m, setM] = useState(false);
-  const blank = { nama: "", resep: [], extra: "", margin: "100", komisi: "20", kanal: "off" };
-  const [f, setF] = useState(blank); const [r, setR] = useState({ bid: "", qty: "" });
-  const c = calc(f, d.bahan);
-  const addB = () => { if (!b.nama || num(b.harga) <= 0 || num(b.qty) <= 0) return; upd((x) => ({ bahan: [...x.bahan, { id: uid(), nama: b.nama, harga: num(b.harga), qty: num(b.qty), satuan: b.satuan || "unit" }] })); setB({ nama: "", harga: "", qty: "", satuan: "gram" }); };
-  const addR = () => { if (!r.bid || num(r.qty) <= 0) return; setF((s) => ({ ...s, resep: [...s.resep, r] })); setR({ bid: "", qty: "" }); };
-  const saveP = () => { if (!f.nama.trim() || !f.resep.length) return; upd((x) => ({ produk: [...x.produk, { id: uid(), ...f, ...c }] })); setM(false); setF(blank); };
+/* ───────────────────────── Tab 4: HPP & Menu ───────────────────────── */
+function HppTab() {
+  const { data, update, toast, requirePro } = useApp();
+  const [form, setForm] = useState(null);
+  const [catForm, setCatForm] = useState(null);
+  const [pct, setPct] = useState('10');
+  const [onlineId, setOnlineId] = useState('');
+  const commission = Math.min(90, Math.max(10, num(pct) || 10));
+  const onlineProduct = data.products.find((p) => p.id === onlineId) || data.products[0];
+  const onlinePrice = onlineProduct ? Math.ceil(onlineProduct.price / (1 - commission / 100) / 500) * 500 : 0;
+
+  const newCategory = () => {
+    if (!data.isPro && data.categories.length >= FREE_CATEGORIES) return requirePro(() => {});
+    setCatForm({ id: '', name: '' });
+  };
+  const saveCategory = () => {
+    const name = catForm.name.trim();
+    if (data.categories.some((c) => c.id !== catForm.id && c.name.toLowerCase() === name.toLowerCase())) return toast('Kategori sudah ada');
+    update((d) => ({ ...d, categories: catForm.id ? d.categories.map((c) => (c.id === catForm.id ? { ...c, name } : c)) : [...d.categories, { id: uid(), name }] }));
+    setCatForm(null);
+  };
+  const newProduct = (categoryId) => {
+    if (!data.isPro && data.products.length >= FREE_PRODUCTS) return requirePro(() => {});
+    setForm({ id: '', name: '', categoryId, hpp: '', price: '', image: '', parts: [] });
+  };
+  const partsTotal = form ? form.parts.reduce((s, p) => s + pos(p.cost), 0) : 0;
+  const hpp = form ? (form.parts.length ? partsTotal : pos(form.hpp)) : 0;
+  const saveProduct = () => {
+    const p = { id: form.id || uid(), name: form.name.trim(), categoryId: form.categoryId, hpp, price: pos(form.price), image: form.image };
+    update((d) => ({ ...d, products: form.id ? d.products.map((x) => (x.id === p.id ? p : x)) : [...d.products, p] }));
+    setForm(null); toast('Menu tersimpan');
+  };
+
   return (
-    <div>
-      <Title>Bahan Baku</Title>
-      <div className={`${card} p-3 space-y-2`}>
-        <div className="grid grid-cols-2 gap-2">
-          <input className={inp} placeholder="Nama bahan" value={b.nama} onChange={(e) => setB({ ...b, nama: e.target.value })} />
-          <input className={inp} type="number" placeholder="Harga beli (Rp)" value={b.harga} onChange={(e) => setB({ ...b, harga: e.target.value })} />
-          <input className={inp} type="number" placeholder="Isi per kemasan" value={b.qty} onChange={(e) => setB({ ...b, qty: e.target.value })} />
-          <input className={inp} placeholder="Satuan (gram, ml, pcs)" value={b.satuan} onChange={(e) => setB({ ...b, satuan: e.target.value })} />
-        </div>
-        <Prim className="w-full" onClick={addB}><Plus size={16} />Tambah Bahan</Prim>
-      </div>
-      {d.bahan.length === 0 ? <div className="mt-2"><Empty icon={Package} title="0 bahan baku" desc="Isi bahan dan harga belinya dulu, lalu rakit resep." /></div> : (
-        <div className="mt-2 space-y-1.5">{d.bahan.map((x) => (
-          <div key={x.id} className="flex justify-between items-center sk-bg border sk-bd rounded-xl px-3 py-2 text-sm">
-            <div><p>{x.nama}</p><p className="text-[11px] sk-mu">{rp(x.harga)} / {x.qty} {x.satuan} = {rp(x.harga / x.qty)} per {x.satuan}</p></div>
-            <button onClick={() => upd((y) => ({ bahan: y.bahan.filter((q) => q.id !== x.id) }))}><Trash2 size={14} className="sk-mu" /></button>
-          </div>))}</div>
-      )}
-      <Title right={<Prim onClick={() => setM(true)} disabled={!d.bahan.length} className="disabled:opacity-40"><Plus size={14} />Produk</Prim>}>Produk &amp; Harga Jual</Title>
-      {d.produk.length === 0 ? <Empty icon={Calculator} title="0 produk" desc="Rakit resep pertama untuk tahu HPP dan harga jual anti-boncos." /> : (
-        <div className="space-y-2">{d.produk.map((p) => (
-          <div key={p.id} className={`${card} p-3`}>
-            <div className="flex justify-between"><p className="font-semibold text-sm">{p.nama}</p>
-              <button onClick={() => upd((x) => ({ produk: x.produk.filter((q) => q.id !== p.id) }))}><Trash2 size={14} className="sk-mu" /></button></div>
-            <div className="grid grid-cols-3 gap-2 text-xs mt-2">
-              <div><p className="sk-mu">HPP</p><p className="font-bold">{rp(p.hpp)}</p></div>
-              <div><p className="sk-mu">Offline</p><p className="font-bold">{rp(p.off)}</p></div>
-              <div><p className="sk-mu">Online</p><p className="font-bold">{rp(p.on)}</p></div>
+    <div className="space-y-3">
+      <Btn className="w-full" onClick={newCategory}><Plus size={14} />Buat Kategori Baru{!data.isPro && data.categories.length >= FREE_CATEGORIES && <ProBadge />}</Btn>
+      {!data.isPro && <p className="text-center text-xs text-[var(--muted)]">Free: {data.categories.length}/{FREE_CATEGORIES} kategori · {data.products.length}/{FREE_PRODUCTS} menu</p>}
+      {data.categories.length === 0 && <Empty icon={Calculator} title="Belum ada kategori" hint="Buat kategori dulu, lalu isi menu." />}
+      {data.categories.map((c) => {
+        const items = data.products.filter((p) => p.categoryId === c.id);
+        return (
+          <details key={c.id} open className={cardCls}>
+            <summary className="cursor-pointer font-bold">📁 {c.name} <span className="text-xs font-normal text-[var(--muted)]">({items.length})</span></summary>
+            <div className="mt-2 space-y-2">
+              {items.map((p) => (
+                <div key={p.id} className="flex items-center gap-2 border-t border-[var(--line)] pt-2 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{p.name}</p>
+                    <p className="tabular-nums text-[var(--muted)]">HPP {rp(p.hpp)} · Jual {rp(p.price)} · Margin {p.price ? Math.round(((p.price - p.hpp) / p.price) * 100) : 0}%</p>
+                  </div>
+                  <button type="button" aria-label="Edit menu" onClick={() => setForm({ ...p, parts: [] })}><Pencil size={15} /></button>
+                  <button type="button" aria-label="Hapus menu" className="text-red-500" onClick={() => window.confirm(`Hapus menu ${p.name}?`) && update((d) => ({ ...d, products: d.products.filter((x) => x.id !== p.id) }))}><Trash2 size={15} /></button>
+                </div>
+              ))}
+              <div className="flex gap-1">
+                <Btn variant="ghost" className="flex-1 !py-1.5 !text-xs" onClick={() => newProduct(c.id)}><Plus size={12} />Menu{!data.isPro && data.products.length >= FREE_PRODUCTS && <ProBadge />}</Btn>
+                <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => setCatForm(c)}><Pencil size={12} /></Btn>
+                <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => (items.length ? toast('Pindahkan/hapus menu di kategori ini dulu') : update((d) => ({ ...d, categories: d.categories.filter((x) => x.id !== c.id) })))}><Trash2 size={12} /></Btn>
+              </div>
             </div>
-            <p className="text-xs mt-2 bg-[#61E3FC]/30 rounded-lg px-2 py-1">Dipakai di invoice: {rp(p.harga)} ({p.kanal === "on" ? "Online" : "Offline"}) · profit {rp(p.profit)}/porsi</p>
-          </div>))}</div>
-      )}
-      {m && (
-        <Modal title="Rakit Produk Baru" onClose={() => setM(false)}>
-          <F l="Nama Produk"><input className={inp} value={f.nama} onChange={(e) => setF({ ...f, nama: e.target.value })} /></F>
-          <p className="text-xs sk-mu">Resep (pemakaian per porsi)</p>
-          {f.resep.map((x, k) => { const bb = d.bahan.find((q) => q.id === x.bid); return (
-            <div key={k} className="flex justify-between text-sm sk-sf rounded-lg px-2 py-1"><span>{bb?.nama}: {x.qty} {bb?.satuan}</span>
-              <button onClick={() => setF((s) => ({ ...s, resep: s.resep.filter((_, j) => j !== k) }))}><X size={14} /></button></div>); })}
-          <div className="flex gap-2">
-            <select className={inp} value={r.bid} onChange={(e) => setR({ ...r, bid: e.target.value })}><option value="">Pilih bahan</option>{d.bahan.map((x) => <option key={x.id} value={x.id}>{x.nama} ({x.satuan})</option>)}</select>
-            <input className={`${inp} !w-20`} type="number" placeholder="Qty" value={r.qty} onChange={(e) => setR({ ...r, qty: e.target.value })} />
-            <Ghost onClick={addR}><Plus size={16} /></Ghost>
-          </div>
-          <F l="Biaya kemasan / gas / lainnya per porsi (Rp)"><input className={inp} type="number" value={f.extra} onChange={(e) => setF({ ...f, extra: e.target.value })} /></F>
-          <div className="grid grid-cols-2 gap-2">
-            <F l="Target margin (%)"><input className={inp} type="number" value={f.margin} onChange={(e) => setF({ ...f, margin: e.target.value })} /></F>
-            <F l="Komisi aplikasi online"><select className={inp} value={f.komisi} onChange={(e) => setF({ ...f, komisi: e.target.value })}>{[20, 22, 25].map((v) => <option key={v} value={v}>{v}%</option>)}</select></F>
-          </div>
-          <div className="grid grid-cols-2 gap-2">{[["off", "Offline", c.off], ["on", "Aplikasi Online", c.on]].map(([v, l, h]) => (
-            <button key={v} onClick={() => setF({ ...f, kanal: v })} className={`p-2 rounded-xl border text-left ${f.kanal === v ? "bg-[#61E3FC] text-[#0f172a] border-[#61E3FC]" : "sk-bg sk-bd"}`}>
-              <p className="text-xs">{l}</p><p className="font-bold">{rp(h)}</p></button>))}</div>
-          <div className={`${card} p-2 text-xs`}>HPP {rp(c.hpp)} · Harga jual {rp(c.harga)} · Profit bersih {rp(c.profit)} per porsi</div>
-          <Prim className="w-full" onClick={saveP}><Save size={16} />Simpan Produk</Prim>
-        </Modal>
-      )}
-    </div>
-  );
-}
+          </details>
+        );
+      })}
 
-/* ===== Tab 4: BEP ===== */
-function Bep({ d, upd }) {
-  const [f, setF] = useState({ modal: "", tetap: "", sel: [], manual: "", porsi: "", hari: "26", nama: "" });
-  const s = d.produk.filter((p) => f.sel.includes(p.id));
-  const profit = s.length ? s.reduce((a, p) => a + p.profit, 0) / s.length : num(f.manual);
-  const harga = s.length ? s.reduce((a, p) => a + p.harga, 0) / s.length : 0;
-  const hari = num(f.hari) || 26, tetap = num(f.tetap), modal = num(f.modal), porsi = num(f.porsi);
-  const minP = profit > 0 ? Math.ceil(tetap / hari / profit) : null;
-  const net = porsi * hari * profit - tetap;
-  const bep = net > 0 && modal > 0 ? modal / net : null;
-  const omzet = minP && harga ? minP * hari * harga : null;
-  const sold = (d.trx || []).filter((t) => t.tgl === iso()).reduce((a, t) => a + t.items.reduce((s, i) => s + i.qty, 0), 0);
-  const tog = (id) => setF((x) => ({ ...x, sel: x.sel.includes(id) ? x.sel.filter((q) => q !== id) : [...x.sel, id] }));
-  const simpan = () => { if (!minP) return; upd((x) => ({ skenario: [{ id: uid(), nama: f.nama || "Skenario " + (x.skenario.length + 1), modal, tetap, profit, porsi, hari, minP, net, bep }, ...x.skenario] })); setF({ ...f, nama: "" }); };
-  return (
-    <div>
-      <Title>Simulator Balik Modal</Title>
-      <div className={`${card} p-3 space-y-2`}>
-        <div className="grid grid-cols-2 gap-2">
-          <F l="Modal awal (Rp)"><input className={inp} type="number" value={f.modal} onChange={(e) => setF({ ...f, modal: e.target.value })} /></F>
-          <F l="Biaya tetap / bulan (Rp)"><input className={inp} type="number" value={f.tetap} onChange={(e) => setF({ ...f, tetap: e.target.value })} /></F>
-          <F l="Estimasi jual (porsi/hari)"><input className={inp} type="number" value={f.porsi} onChange={(e) => setF({ ...f, porsi: e.target.value })} /></F>
-          <F l="Hari buka / bulan"><input className={inp} type="number" value={f.hari} onChange={(e) => setF({ ...f, hari: e.target.value })} /></F>
-        </div>
-        <p className="text-xs sk-mu">Profit per porsi dari produk HPP (pilih satu atau lebih, dirata-rata)</p>
-        {d.produk.length === 0 ? <p className="text-xs sk-mu">Belum ada produk. Isi manual di bawah atau buat produk di tab HPP.</p> : (
-          <div className="flex flex-wrap gap-1.5">{d.produk.map((p) => (
-            <button key={p.id} onClick={() => tog(p.id)} className={`px-2.5 py-1 rounded-full text-xs border ${f.sel.includes(p.id) ? "bg-[#61E3FC] text-[#0f172a] border-[#61E3FC] font-semibold" : "sk-bg sk-bd"}`}>{p.nama} · {rp(p.profit)}</button>))}</div>
+      <div className={`${cardCls} space-y-2`}>
+        <h3 className="flex items-center gap-2 font-bold">Harga Jual Aplikasi Online {!data.isPro && <ProBadge />}</h3>
+        {!data.isPro ? <Btn variant="ghost" className="w-full" onClick={() => requirePro(() => {})}>Buka Simulasi</Btn> : !onlineProduct ? <p className="text-xs text-[var(--muted)]">Tambahkan menu dulu.</p> : (
+          <>
+            <select className={inputCls} value={onlineProduct.id} onChange={(e) => setOnlineId(e.target.value)}>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}</select>
+            <Field label="Komisi aplikasi (%) — minimal 10"><Input type="number" min={10} max={90} value={pct} onChange={(e) => setPct(e.target.value)} onBlur={() => setPct(String(commission))} /></Field>
+            <div className="grid grid-cols-4 gap-1">{[10, 15, 20, 25].map((n) => <Btn key={n} variant={commission === n ? 'primary' : 'ghost'} className="!py-1.5" onClick={() => setPct(String(n))}>{n}%</Btn>)}</div>
+            <p className="text-center text-2xl font-extrabold tabular-nums">{rp(onlinePrice)}</p>
+            <p className="text-center text-xs tabular-nums text-[var(--muted)]">Diterima bersih {rp(onlinePrice * (1 - commission / 100))} · Laba {rp(onlinePrice * (1 - commission / 100) - onlineProduct.hpp)}</p>
+          </>
         )}
-        {!s.length && <F l="Profit per porsi manual (Rp)"><input className={inp} type="number" value={f.manual} onChange={(e) => setF({ ...f, manual: e.target.value })} /></F>}
       </div>
-      <div className="grid grid-cols-2 gap-2 mt-3">
-        <div className="rounded-2xl bg-[#61E3FC] text-[#0f172a] p-3"><p className="text-xs">Wajib jual agar tidak rugi</p><p className="text-2xl font-extrabold">{minP ?? "-"}{minP ? <span className="text-sm font-semibold"> porsi/hari</span> : ""}</p></div>
-        <div className={`${card} p-3`}><p className="text-xs sk-mu">Balik modal (BEP)</p><p className="text-2xl font-extrabold">{bep ? bep.toFixed(1) : "-"}{bep ? <span className="text-sm font-semibold"> bulan</span> : ""}</p></div>
-        <div className={`${card} p-3`}><p className="text-xs sk-mu">Laba bersih / bulan</p><p className={`font-bold ${net < 0 ? "text-red-600" : ""}`}>{porsi ? rp(net) : "-"}</p></div>
-        <div className={`${card} p-3`}><p className="text-xs sk-mu">Target omzet impas / bulan</p><p className="font-bold">{omzet ? rp(omzet) : "-"}</p></div>
-      </div>
-      {minP > 0 && <div className="sk-sf border sk-bd rounded-2xl p-3 mt-3"><div className="flex justify-between text-xs"><span className="sk-mu">Progress target harian (live dari kasir)</span><span className="font-bold">{sold}/{minP} porsi</span></div><div className="h-2.5 rounded-full sk-bg border sk-bd mt-2 overflow-hidden"><div className="h-full bg-[#61E3FC] transition-all" style={{ width: Math.min(100, (sold / minP) * 100) + "%" }} /></div></div>}
-      {!!porsi && profit > 0 && net <= 0 && <p className="text-xs text-red-600 mt-2">Dengan {porsi} porsi/hari, usaha belum menutup biaya tetap. Naikkan porsi atau turunkan biaya.</p>}
-      <div className="flex gap-2 mt-3"><input className={inp} placeholder="Nama skenario" value={f.nama} onChange={(e) => setF({ ...f, nama: e.target.value })} /><Prim className="shrink-0" onClick={simpan}><Save size={16} />Simpan</Prim></div>
-      <Title>Skenario Tersimpan</Title>
-      {d.skenario.length === 0 ? <Empty icon={TrendingUp} title="0 skenario" desc="Simpan beberapa skenario untuk dibandingkan." /> : (
-        <div className="space-y-2">{d.skenario.map((x) => (
-          <div key={x.id} className={`${card} p-3 text-xs`}>
-            <div className="flex justify-between"><p className="font-semibold text-sm">{x.nama}</p><button onClick={() => upd((y) => ({ skenario: y.skenario.filter((q) => q.id !== x.id) }))}><Trash2 size={14} className="sk-mu" /></button></div>
-            <p className="sk-mu mt-1">Modal {rp(x.modal)} · Biaya tetap {rp(x.tetap)} · Profit {rp(x.profit)}/porsi</p>
-            <p className="mt-1 font-semibold">Min {x.minP} porsi/hari · Estimasi {x.porsi || 0}/hari · Laba {rp(x.net)}/bln · BEP {x.bep ? x.bep.toFixed(1) + " bln" : "belum tercapai"}</p>
-          </div>))}</div>
-      )}
-    </div>
-  );
-}
 
-/* ===== Pengaturan ===== */
-function Pengaturan({ d, upd, sess, onClose, onLogout, onPro }) {
-  const [p, setP] = useState(d.profile); const ref = useRef(null);
-  const exp = () => {
-    const blob = new Blob([JSON.stringify({ app: "GERA SAKU", mode: sess, exportedAt: new Date().toISOString(), data: d }, null, 2)], { type: "application/json" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `gera-saku-backup-${iso()}.json`; a.click(); URL.revokeObjectURL(a.href);
-  };
-  const imp = (e) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    const rd = new FileReader();
-    rd.onload = () => {
-      try {
-        const j = JSON.parse(rd.result); const x = j.data || j;
-        if (!x.profile || !Array.isArray(x.kas)) throw new Error();
-        if (!confirm("Data saat ini akan diganti dengan isi backup. Lanjut?")) return;
-        upd(() => ({ ...empty(x.profile), ...x })); alert("Data berhasil dipulihkan."); onClose();
-      } catch { alert("File backup tidak valid."); }
-    };
-    rd.readAsText(file); e.target.value = "";
-  };
-  return (
-    <Modal title="Pengaturan" onClose={onClose}>
-      <div className="rounded-2xl p-3 bg-[#61E3FC]/30 text-xs"><p className="font-bold">✨ Gera Saku Pro</p><p>Cloud sync, multi-kasir &amp; cabang, invoice white-label.</p><button className="font-semibold underline mt-1" onClick={onPro}>Lihat paket Pro</button><p className="mt-2 sk-mu">Gera Saku by Project GERA · Versi Free Early Access</p></div>
-      <F l="Nama Usaha"><input className={inp} value={p.usaha} onChange={(e) => setP({ ...p, usaha: e.target.value })} /></F>
-      <F l="Nama Pemilik"><input className={inp} value={p.pemilik} onChange={(e) => setP({ ...p, pemilik: e.target.value })} /></F>
-      <F l="Rekening / QRIS untuk invoice"><input className={inp} value={p.rek} onChange={(e) => setP({ ...p, rek: e.target.value })} /></F>
-      {sess === "user" && <F l="PIN Owner 4 Digit"><input className={inp} inputMode="numeric" maxLength={4} value={p.pin} onChange={(e) => setP({ ...p, pin: e.target.value.replace(/\D/g, "") })} /></F>}
-      <Prim className="w-full" onClick={() => { if (sess === "user" && !/^\d{4}$/.test(p.pin)) return alert("PIN harus 4 digit."); upd(() => ({ profile: p })); onClose(); }}>Simpan Profil</Prim>
-      <div className="grid grid-cols-2 gap-2 pt-2 border-t sk-bd">
-        <Ghost onClick={exp}><Download size={16} />Export Backup (.JSON)</Ghost>
-        <Ghost onClick={() => ref.current?.click()}><Upload size={16} />Import Restore (.JSON)</Ghost>
-      </div>
-      <input ref={ref} type="file" accept="application/json,.json" className="hidden" onChange={imp} />
-      <Ghost className="w-full" onClick={onLogout}><LogOut size={16} />{sess === "demo" ? "Keluar dari Demo" : "Kunci / Keluar"}</Ghost>
-    </Modal>
-  );
-}
-
-/* ===== Tema, Kasir, Pro, PIN ===== */
-const THEMES = {
-  light: { "--bg": "#FFFFFF", "--sf": "#F8FAFC", "--bd": "#E2E8F0", "--tx": "#2a2e39", "--mu": "#64748b", "--out": "#F1F5F9" },
-  dark: { "--bg": "#181b22", "--sf": "#222630", "--bd": "#333947", "--tx": "#F8FAFC", "--mu": "#94a3b8", "--out": "#0f1116" },
-};
-const CSS = ".sk-bg{background-color:var(--bg)}.sk-sf{background-color:var(--sf)}.sk-out{background-color:var(--out)}.sk-bd{border-color:var(--bd)}.sk-tx{color:var(--tx)}.sk-mu{color:var(--mu)}";
-const ThemeBtn = ({ theme, onTheme }) => (
-  <button onClick={onTheme} aria-label="Ganti tema" className="p-2 rounded-xl sk-sf border sk-bd">{theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}</button>
-);
-
-function Kasir({ d, upd, pr }) {
-  const [cart, setCart] = useState([]); const [open, setOpen] = useState(false);
-  const [met, setMet] = useState("tunai"); const [cash, setCash] = useState("");
-  const [rc, setRc] = useState(null); const [sh, setSh] = useState(false);
-  const total = cart.reduce((s, c) => s + c.qty * c.harga, 0);
-  const n = cart.reduce((s, c) => s + c.qty, 0);
-  const kembali = num(cash) - total;
-  const log = (aksi, detail) => upd((x) => ({ log: [logOf(aksi, detail), ...(x.log || [])].slice(0, 200) }));
-  const add = (p) => setCart((c) => (c.find((x) => x.id === p.id) ? c.map((x) => (x.id === p.id ? { ...x, qty: x.qty + 1 } : x)) : [...c, { id: p.id, nama: p.nama, harga: p.harga, hpp: p.hpp, qty: 1 }]));
-  const dec = (it) => { log("Void item", `${it.nama} x1 dibatalkan dari keranjang`); setCart((c) => c.map((x) => (x.id === it.id ? { ...x, qty: x.qty - 1 } : x)).filter((x) => x.qty > 0)); };
-  const reset = () => { log("Reset keranjang", `${n} item (${rp(total)}) dibatalkan`); setCart([]); setOpen(false); };
-  const bayar = () => {
-    if (!cart.length || (met === "tunai" && kembali < 0)) return;
-    const t = mkT("T" + uid().toUpperCase().slice(0, 4), cart, met);
-    upd((x) => ({ trx: [t, ...(x.trx || [])], kas: [{ id: uid(), tgl: t.tgl, tipe: "in", ket: `Penjualan kasir #${t.id} (${met})`, nominal: total, trxId: t.id }, ...x.kas] }));
-    setRc({ ...t, bayar: met === "tunai" ? num(cash) : total, kembali: met === "tunai" ? kembali : 0 });
-    setCart([]); setOpen(false); setCash("");
-  };
-  const struk = (t) => `*${pr.usaha}*\nStruk #${t.id} · ${tgl(t.tgl)} ${t.jam}\n` + t.items.map((i) => `${i.qty}x ${i.nama} ${rp(i.qty * i.harga)}`).join("\n") + `\nTotal: ${rp(t.total)} (${t.metode})\nTerima kasih! 🙏\n_Powered by Gera Saku by Project GERA_`;
-  const td = (d.trx || []).filter((t) => t.tgl === iso());
-  const by = (m) => td.filter((t) => t.metode === m).reduce((s, t) => s + t.total, 0);
-  const omz = td.reduce((s, t) => s + t.total, 0), laba = td.reduce((s, t) => s + t.laba, 0);
-  const voids = (d.log || []).filter((l) => l.tgl === iso()).length;
-  const rekap = `*Rekap Shift ${pr.usaha}*\n${tgl(iso())}\nTransaksi: ${td.length}\nOmzet: ${rp(omz)}\nLaba bersih: ${rp(laba)}\nTunai: ${rp(by("tunai"))} · QRIS: ${rp(by("qris"))} · Transfer: ${rp(by("transfer"))}\nVoid/reset: ${voids}\n_Powered by Gera Saku by Project GERA_`;
-  return (
-    <div>
-      <Title right={<Ghost onClick={() => setSh(true)}><Clock size={14} />Tutup Shift</Ghost>}>Pilih Menu</Title>
-      {d.produk.length === 0 ? <Empty icon={ShoppingCart} title="0 menu, kasir belum bisa jualan" desc="Owner perlu menambah bahan dan menu di tab HPP & Menu dulu." /> : (
-        <div className="grid grid-cols-2 gap-2">{d.produk.map((p) => { const q = cart.find((x) => x.id === p.id)?.qty; return (
-          <button key={p.id} onClick={() => add(p)} className={`${card} p-3 text-left active:scale-95 transition relative`}>
-            {q && <span className="absolute top-2 right-2 text-[11px] font-bold bg-[#61E3FC] text-[#0f172a] rounded-full w-5 h-5 flex items-center justify-center">{q}</span>}
-            <Coffee size={18} className="mb-1" /><p className="font-semibold text-sm leading-tight">{p.nama}</p><p className="text-sm font-bold">{rp(p.harga)}</p>
-          </button>); })}</div>
-      )}
-      {n > 0 && <div className="fixed bottom-[72px] left-1/2 -translate-x-1/2 w-full max-w-md px-4 z-20"><Prim className="w-full shadow-lg" onClick={() => setOpen(true)}><ShoppingCart size={16} />Keranjang ({n}) · {rp(total)}</Prim></div>}
-      {open && (
-        <Modal title="Keranjang" onClose={() => setOpen(false)}>
-          {cart.map((c) => (
-            <div key={c.id} className="flex items-center justify-between text-sm">
-              <div><p>{c.nama}</p><p className="text-[11px] sk-mu">{rp(c.harga)}</p></div>
-              <div className="flex items-center gap-2"><Ghost className="!px-2 !py-1" onClick={() => dec(c)}><Minus size={14} /></Ghost><span className="w-5 text-center font-bold">{c.qty}</span>
-                <Ghost className="!px-2 !py-1" onClick={() => add(c)}><Plus size={14} /></Ghost></div>
-            </div>))}
-          <div className="flex justify-between font-bold"><span>Total</span><span>{rp(total)}</span></div>
-          <div className="grid grid-cols-3 gap-2">{[["tunai", "Tunai"], ["qris", "QRIS"], ["transfer", "Transfer"]].map(([v, l]) => (
-            <button key={v} onClick={() => setMet(v)} className={`py-2 rounded-xl text-sm border ${met === v ? "bg-[#61E3FC] text-[#0f172a] border-[#61E3FC] font-semibold" : "sk-bg sk-bd"}`}>{l}</button>))}</div>
-          {met === "tunai" && <><F l="Uang diterima (Rp)"><input className={inp} type="number" inputMode="numeric" value={cash} onChange={(e) => setCash(e.target.value)} /></F>
-            <p className="text-sm">Kembalian: <b className={kembali < 0 ? "text-red-600" : ""}>{cash ? rp(kembali) : "-"}</b></p></>}
-          {met !== "tunai" && pr.rek && <p className="text-xs sk-mu">Tujuan pembayaran: {pr.rek}</p>}
-          <Prim className="w-full" onClick={bayar}>Bayar {rp(total)}</Prim>
-          <Ghost className="w-full" onClick={reset}><Trash2 size={14} />Reset Keranjang</Ghost>
+      {catForm && (
+        <Modal title={catForm.id ? 'Ubah Kategori' : 'Kategori Baru'} onClose={() => setCatForm(null)}>
+          <Input autoFocus placeholder="Nama kategori" value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} />
+          <Btn className="w-full" disabled={!catForm.name.trim()} onClick={saveCategory}>Simpan</Btn>
         </Modal>
       )}
-      {rc && (
-        <Modal title="Struk Digital" onClose={() => setRc(null)}>
-          <div className="text-sm space-y-1"><p className="font-bold">{pr.usaha}</p><p className="text-xs sk-mu">#{rc.id} · {tgl(rc.tgl)} {rc.jam}</p>
-            {rc.items.map((i, k) => <div key={k} className="flex justify-between"><span>{i.qty}x {i.nama}</span><span>{rp(i.qty * i.harga)}</span></div>)}
-            <div className="flex justify-between font-bold border-t sk-bd pt-1"><span>Total ({rc.metode})</span><span>{rp(rc.total)}</span></div>
-            {rc.metode === "tunai" && <p className="text-xs">Bayar {rp(rc.bayar)} · Kembali {rp(rc.kembali)}</p>}
-            <p className="text-[10px] sk-mu pt-2">Powered by Gera Saku by Project GERA</p></div>
-          <Prim className="w-full" onClick={() => wa(struk(rc))}><Send size={14} />Kirim Struk ke WA</Prim>
-          <Ghost className="w-full" onClick={() => setRc(null)}>Tutup</Ghost>
-        </Modal>
-      )}
-      {sh && (
-        <Modal title="Tutup Shift" onClose={() => setSh(false)}>
-          <div className={`${card} p-3 text-sm space-y-1`}>
-            <div className="flex justify-between"><span>Transaksi</span><b>{td.length}</b></div>
-            <div className="flex justify-between"><span>Omzet</span><b>{rp(omz)}</b></div>
-            <div className="flex justify-between"><span>Laba bersih</span><b>{rp(laba)}</b></div>
-            <div className="flex justify-between text-xs sk-mu"><span>Tunai {rp(by("tunai"))}</span><span>QRIS {rp(by("qris"))}</span><span>Transfer {rp(by("transfer"))}</span></div>
-            <div className="flex justify-between text-xs sk-mu"><span>Void / reset hari ini</span><span>{voids}</span></div>
-          </div>
-          <Prim className="w-full" onClick={() => { log("Tutup shift", `${td.length} transaksi, omzet ${rp(omz)}`); wa(rekap); setSh(false); }}><Send size={14} />Tutup Shift &amp; Rekap ke WA</Prim>
+      {form && (
+        <Modal title={form.id ? 'Edit Menu' : 'Menu Baru'} onClose={() => setForm(null)}>
+          <Field label="Nama menu"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label="Kategori"><select className={inputCls} value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>{data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          {form.parts.map((p, i) => (
+            <div key={i} className="flex gap-1">
+              <Input placeholder="Bahan" value={p.name} onChange={(e) => setForm({ ...form, parts: form.parts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+              <Money placeholder="Biaya" className="!w-28" value={p.cost} onChange={(v) => setForm({ ...form, parts: form.parts.map((x, j) => (j === i ? { ...x, cost: v } : x)) })} />
+            </div>
+          ))}
+          <button type="button" className="text-xs underline" onClick={() => setForm({ ...form, parts: [...form.parts, { name: '', cost: '' }] })}>+ Hitung HPP dari rincian bahan</button>
+          <Field label="HPP (modal per porsi)"><Money value={form.parts.length ? partsTotal : form.hpp} disabled={form.parts.length > 0} onChange={(v) => setForm({ ...form, hpp: v })} /></Field>
+          <Field label="Harga jual"><Money value={form.price} onChange={(v) => setForm({ ...form, price: v })} /></Field>
+          {num(form.price) > 0 && <p className={`text-xs tabular-nums ${num(form.price) < hpp ? 'text-red-500' : 'text-[var(--muted)]'}`}>Laba per porsi {rp(num(form.price) - hpp)}</p>}
+          {data.isPro && form.image && <img src={form.image} alt="" className="mx-auto h-24 rounded-xl" />}
+          <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={() => requirePro(() => {})} onFile={(f) => readImage(f, 400).then((image) => setForm((x) => ({ ...x, image })), () => toast('File gambar tidak valid'))}><Upload size={14} />Upload Foto Produk</FileBtn>
+          <Btn className="w-full" disabled={!form.name.trim() || !(num(form.price) > 0)} onClick={saveProduct}>Simpan Menu</Btn>
         </Modal>
       )}
     </div>
   );
 }
 
-function Pro({ pr, onClose }) {
-  const msg = `Halo Admin Gera Saku! Saya ${pr.pemilik} dari usaha '${pr.usaha}' tertarik upgrade ke versi Gera Saku Pro (Cloud Sync & Multi-Perangkat). Mohon info cara aktivasinya.`;
-  const list = (a) => <ul className="text-xs space-y-1 mt-2">{a.map((x) => <li key={x}>• {x}</li>)}</ul>;
+/* ───────────────────────── Tab 5: Target & BEP ───────────────────────── */
+function TargetTab() {
+  const { data, update, requirePro } = useApp();
+  const t = data.target;
+  const set = (k, v) => update((d) => ({ ...d, target: { ...d.target, [k]: v === '' ? 0 : pos(v) } }));
+  const priced = data.products.filter((p) => p.price > 0);
+  const margin = priced.length ? priced.reduce((s, p) => s + (p.price - p.hpp) / p.price, 0) / priced.length : 0;
+  const days = Math.min(31, Math.max(1, t.workDays || 1));
+  const bep = margin > 0 ? t.fixedCost / days / margin : 0;
+  const goal = margin > 0 ? (t.fixedCost + t.targetProfit) / days / margin : 0;
+  const months = t.targetProfit > 0 ? Math.ceil(t.capital / t.targetProfit) : 0;
+  const { omzet } = todayStats(data);
+  const progress = goal > 0 ? Math.min(100, (omzet / goal) * 100) : 0;
   return (
-    <Modal title="Upgrade ke Gera Saku Pro (Cloud & Multi-Perangkat)" onClose={onClose}>
-      <div className={`${card} p-3`}><p className="font-bold text-sm">Paket Gratis <span className="text-[11px] font-semibold bg-emerald-100 text-emerald-700 rounded-full px-2 py-0.5">Aktif</span></p>
-        {list(["Penyimpanan lokal di 1 HP (localStorage)", "Backup manual JSON", "Seluruh fitur kasir & HPP dasar"])}</div>
-      <div className="rounded-2xl p-3 border-2 border-[#61E3FC]"><p className="font-bold text-sm flex items-center gap-1"><Sparkles size={14} />Paket Juragan Pro · Rp 29.000/bulan</p>
-        {list(["Cloud Sync otomatis: pantau omzet & kasir dari HP Owner secara real-time", "Multi-Kasir & Multi-Cabang", "Invoice PDF White-Label (tanpa watermark)", "Prioritas Support"])}</div>
-      <Prim className="w-full" onClick={() => window.open("https://wa.me/628111303098?text=" + encodeURIComponent(msg), "_blank")}>Hubungi Admin via WhatsApp untuk Aktivasi Pro</Prim>
-    </Modal>
-  );
-}
-
-function PinModal({ demo, onOk, onClose }) {
-  const [v, setV] = useState(""); const [e, setE] = useState(false);
-  return (
-    <Modal title="PIN Owner" onClose={onClose}>
-      <p className="text-xs sk-mu">{demo ? "Mode Demo: PIN bebas, atau pakai tombol cepat di header." : "Menu ini khusus Owner. Masukkan PIN 4 digit."}</p>
-      <input autoFocus className={inp} type="password" inputMode="numeric" maxLength={4} value={v} onChange={(x) => { setV(x.target.value.replace(/\D/g, "")); setE(false); }} />
-      {e && <p className="text-xs text-red-600">PIN salah.</p>}
-      <Prim className="w-full" onClick={() => (onOk(v) ? null : setE(true))}>Buka Mode Owner</Prim>
-    </Modal>
-  );
-}
-
-/* ===== App ===== */
-export default function GeraSaku() {
-  const [sess, setSess] = useState(() => { try { return localStorage.getItem(K.sess); } catch { return null; } });
-  const [data, setData] = useState(() => (sess ? load(K[sess]) : null));
-  const [tab, setTab] = useState(0); const [set, setSet] = useState(false); const [startForm, setStartForm] = useState(false);
-  const [owner, setOwner] = useState(false); const [pinFor, setPinFor] = useState(null); const [pro, setPro] = useState(false);
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem("gera_saku_theme") || "light"; } catch { return "light"; } });
-  const flip = () => setTheme((t) => { const n = t === "dark" ? "light" : "dark"; try { localStorage.setItem("gera_saku_theme", n); } catch {} return n; });
-  useEffect(() => { if (sess && data) save(K[sess], data); }, [data, sess]);
-  useEffect(() => { try { sess ? localStorage.setItem(K.sess, sess) : localStorage.removeItem(K.sess); } catch {} }, [sess]);
-  const upd = (fn) => setData((x) => ({ ...x, ...fn(x) }));
-  const hasUser = !!load(K.user);
-  const wrap = (c) => (<div style={THEMES[theme]} className="sk-tx tabular-nums"><style>{CSS}</style>{c}</div>);
-
-  if (!sess || !data) return wrap(
-    <Gate hasUser={hasUser} startForm={startForm} theme={theme} onTheme={flip}
-      onDemo={() => { setData(load(K.demo) || seed()); setTab(0); setOwner(false); setSess("demo"); }}
-      onRegister={(p) => { const x = empty(p); save(K.user, x); setData(x); setTab(0); setOwner(true); setSess("user"); }}
-      onLogin={() => { const x = load(K.user); if (!x) return false; setData(x); setTab(0); setOwner(false); setSess("user"); return true; }} />
-  );
-  const out = () => { setSet(false); setSess(null); setData(null); setOwner(false); };
-  const lock = () => { setOwner(false); setTab(0); setSet(false); };
-  const goTab = (i) => (i === 0 || owner ? setTab(i) : setPinFor(i));
-  const unlock = (pin) => {
-    if (sess === "user" && data.profile.pin !== pin) return false;
-    setOwner(true);
-    if (pinFor === "set") setSet(true); else if (typeof pinFor === "number") setTab(pinFor);
-    setPinFor(null); return true;
-  };
-  const tabs = [[ShoppingCart, "Kasir"], [Wallet, "Kas"], [FileText, "Invoice"], [Calculator, "HPP"], [TrendingUp, "BEP"]];
-  return wrap(
-    <div className="min-h-screen sk-out"><div className="max-w-md mx-auto min-h-screen sk-bg shadow-sm pb-28">
-      {sess === "demo" && (
-        <div className="bg-[#61E3FC]/40 text-xs px-3 py-1.5 flex items-center justify-between gap-2">
-          <span>Mode Demo: data simulasi</span>
-          <button className="font-semibold underline" onClick={() => { setStartForm(true); out(); }}>Keluar Demo / Buat Akun Usaha Kosong</button>
-        </div>)}
-      <header className="flex items-center justify-between px-4 py-3 border-b sk-bd sticky top-0 sk-bg z-10">
-        <div className="min-w-0"><p className="font-extrabold leading-tight truncate">{data.profile.usaha}</p><p className="text-[11px] sk-mu">Gera Saku · by Project GERA</p></div>
-        <div className="flex items-center gap-1.5">
-          <ThemeBtn theme={theme} onTheme={flip} />
-          <button onClick={() => setPro(true)} className="px-2.5 py-2 rounded-xl bg-[#61E3FC] text-[#0f172a] text-xs font-bold flex items-center gap-1"><Sparkles size={13} />Upgrade Pro</button>
-          <button onClick={() => (owner ? setSet(true) : setPinFor("set"))} aria-label="Pengaturan" className="p-2 rounded-xl sk-sf border sk-bd">{owner ? <Settings size={18} /> : <Lock size={18} />}</button>
+    <div className="space-y-3">
+      <div className={`${cardCls} space-y-2`}>
+        <h2 className="font-bold">Target & Balik Modal</h2>
+        <Field label="Biaya tetap per bulan (sewa, gaji, listrik)"><Money value={t.fixedCost || ''} onChange={(v) => set('fixedCost', v)} /></Field>
+        <Field label="Total modal usaha"><Money value={t.capital || ''} onChange={(v) => set('capital', v)} /></Field>
+        <Field label="Target laba bersih per bulan"><Money value={t.targetProfit || ''} onChange={(v) => set('targetProfit', v)} /></Field>
+        <Field label="Hari buka per bulan"><Money max="31" value={t.workDays || ''} onChange={(v) => set('workDays', v)} /></Field>
+      </div>
+      {margin <= 0 ? <Empty icon={Target} title="Belum bisa dihitung" hint="Tambahkan menu dengan HPP & harga jual (margin positif)." /> : (
+        <div className="grid grid-cols-2 gap-2">
+          {[['Margin rata-rata', `${Math.round(margin * 100)}%`], ['BEP omzet / hari', rp(bep)], ['Target omzet / hari', rp(goal)], ['Estimasi balik modal', months ? `${months} bulan` : '-']].map(([l, v]) => (
+            <div key={l} className={cardCls}><p className="text-xs text-[var(--muted)]">{l}</p><p className="font-extrabold tabular-nums">{v}</p></div>
+          ))}
         </div>
-      </header>
-      <div className="px-4 py-2 flex items-center justify-between text-xs border-b sk-bd">
-        <span className={`font-semibold px-2.5 py-1 rounded-full ${owner ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{owner ? "🔓 Mode Owner" : "🔒 Mode Kasir"}</span>
-        {owner ? <button className="font-semibold underline" onClick={lock}>Kunci Layar ke Mode Kasir</button>
-          : sess === "demo" && <button className="font-semibold underline" onClick={() => setOwner(true)}>Demo: buka Mode Owner</button>}
+      )}
+      <div className={`${cardCls} space-y-2`}>
+        <h3 className="flex items-center gap-2 font-bold">Live Progress Hari Ini {!data.isPro && <ProBadge />}</h3>
+        {data.isPro ? (
+          <>
+            <div className="h-4 overflow-hidden rounded-full bg-[var(--bg)]"><div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${progress}%` }} /></div>
+            <p className="text-xs tabular-nums">{rp(omzet)} dari {rp(goal)} ({Math.round(progress)}%) {bep > 0 && omzet >= bep ? '· BEP harian tercapai ✓' : ''}</p>
+          </>
+        ) : <button type="button" onClick={() => requirePro(() => {})} className="h-4 w-full rounded-full bg-[var(--bg)]" aria-label="Buka Live Progress" />}
       </div>
-      <main className="px-4 pt-1">
-        {tab === 0 && <Kasir d={data} upd={upd} pr={data.profile} />}
-        {tab === 1 && owner && <Kas d={data} upd={upd} pr={data.profile} />}
-        {tab === 2 && owner && <Inv d={data} upd={upd} pr={data.profile} />}
-        {tab === 3 && owner && <Hpp d={data} upd={upd} />}
-        {tab === 4 && owner && <Bep d={data} upd={upd} />}
-        <p className="text-center text-[11px] sk-mu mt-8">Gera Saku by Project GERA · Versi Free Early Access</p>
-      </main>
-      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md sk-bg border-t sk-bd grid grid-cols-5 gap-1 p-2 z-20">
-        {tabs.map(([I, l], i) => (
-          <button key={l} onClick={() => goTab(i)} className={`relative flex flex-col items-center py-1.5 rounded-xl text-[11px] ${tab === i ? "bg-[#61E3FC] text-[#0f172a] font-bold" : "sk-mu"}`}>
-            <I size={20} />{l}{!owner && i > 0 && <Lock size={10} className="absolute top-1 right-2" />}</button>))}
-      </nav>
-      {set && owner && <Pengaturan d={data} upd={upd} sess={sess} onClose={() => setSet(false)} onLogout={out} onPro={() => { setSet(false); setPro(true); }} />}
-      {pinFor !== null && <PinModal demo={sess === "demo"} onOk={unlock} onClose={() => setPinFor(null)} />}
-      {pro && <Pro pr={data.profile} onClose={() => setPro(false)} />}
-    </div></div>
+    </div>
   );
-                             }
+}
+
+/* ───────────────────────── Pengaturan Owner ───────────────────────── */
+function SettingsModal({ isDemo, onClose, onExit }) {
+  const { data, update, toast, requirePro } = useApp();
+  const [p, setP] = useState(data.profile);
+  const [pin, setPin] = useState('');
+  const b = data.customBranding;
+  const brand = (patch) => update((d) => ({ ...d, customBranding: { ...d.customBranding, ...patch } }));
+  const lock = () => requirePro(() => {});
+  const upload = (file, apply) => readImage(file).then(apply, () => toast('File gambar tidak valid'));
+  const saveProfile = () => {
+    if (!p.businessName.trim()) return toast('Nama Usaha wajib diisi');
+    if (pin && !/^\d{4}$/.test(pin)) return toast('PIN harus 4 digit');
+    update((d) => ({ ...d, profile: { ...p, businessName: p.businessName.trim(), ownerPin: pin || d.profile.ownerPin } }));
+    setPin(''); toast('Profil tersimpan');
+  };
+  const restore = async (file) => {
+    try {
+      const next = await readBackup(file);
+      if (!window.confirm(`Timpa data saat ini dengan backup "${next.profile.businessName}"?`)) return;
+      update(() => next); setP(next.profile); toast('Backup dipulihkan');
+    } catch { toast('File backup tidak valid'); }
+  };
+  return (
+    <Modal title="Pengaturan Owner" onClose={onClose}>
+      {[['businessName', 'Nama Usaha'], ['ownerName', 'Nama Pemilik'], ['whatsapp', 'Nomor WhatsApp'], ['bankAccount', 'No. Rekening']].map(([k, l]) => (
+        <Field key={k} label={l}><Input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} /></Field>
+      ))}
+      <Field label="PIN Owner baru (kosongkan jika tetap)"><Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></Field>
+      {data.isPro && p.businessName.trim() !== data.profile.businessName && <p className="text-xs text-amber-500">License Key & Kode Reset terikat Nama Usaha.</p>}
+      <Btn className="w-full" onClick={saveProfile}>Simpan Profil</Btn>
+
+      <div className="space-y-2 border-t border-[var(--line)] pt-3">
+        {data.qrisImage && <img src={data.qrisImage} alt="QRIS" className="mx-auto h-28 rounded-xl bg-white p-1" />}
+        <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={lock} onFile={(f) => upload(f, (v) => update((d) => ({ ...d, qrisImage: v })))}><QrCode size={14} />Upload Foto QRIS</FileBtn>
+        {data.isPro && b.logo && <img src={b.logo} alt="Logo" className="mx-auto h-16 rounded-xl" />}
+        <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={lock} onFile={(f) => upload(f, (logo) => brand({ logo }))}><Upload size={14} />Upload Logo Usaha</FileBtn>
+        {data.isPro ? (
+          <>
+            <Field label="Teks salam struk"><Input value={b.receiptGreeting} onChange={(e) => brand({ receiptGreeting: e.target.value })} /></Field>
+            <Field label="Catatan invoice"><Input value={b.invoiceNote} onChange={(e) => brand({ invoiceNote: e.target.value })} /></Field>
+            <Field label="Warna tema"><input type="color" value={b.accent} onChange={(e) => brand({ accent: e.target.value })} className="block h-10 w-full" /></Field>
+          </>
+        ) : <Btn variant="ghost" className="w-full" onClick={lock}><Pencil size={14} />Salam Struk, Catatan & Warna Tema <ProBadge /></Btn>}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 border-t border-[var(--line)] pt-3">
+        <Btn variant="ghost" onClick={() => download(`gera-saku-backup-${dayKey(Date.now())}.json`, JSON.stringify(data, null, 2), 'application/json')}><Download size={14} />Export Backup</Btn>
+        {/* di demo, restore akan hilang saat keluar demo */}
+        <FileBtn accept=".json,application/json" onFile={isDemo ? () => toast('Keluar dari demo dulu, lalu pulihkan di halaman depan') : restore}><Upload size={14} />Import Restore</FileBtn>
+      </div>
+      {!data.isPro && <Btn className="w-full" onClick={lock}>Upgrade Juragan Pro</Btn>}
+      <Btn variant="ghost" className="w-full" onClick={onExit}>Keluar ke Halaman Depan</Btn>
+    </Modal>
+  );
+}
+
+/* ───────────────────────── Gerbang masuk ───────────────────────── */
+function Welcome({ existing, onDemo, onContinue, onCreate, onRestore, onSecret, toast }) {
+  const [form, setForm] = useState(null);
+  const valid = form && form.businessName.trim() && form.ownerName.trim() && waNumber(form.whatsapp).length >= 10 && /^\d{4}$/.test(form.ownerPin);
+  const confirmOverwrite = (name) => !existing || window.confirm(`Data toko "${existing.profile.businessName}" di perangkat ini akan DITIMPA oleh "${name}". Sudah backup? Lanjutkan?`);
+  const restore = async (file) => {
+    try { const d = await readBackup(file); if (confirmOverwrite(d.profile.businessName)) onRestore(d); }
+    catch { toast('File backup tidak valid'); }
+  };
+  return (
+    <div className="flex-1 overflow-y-auto p-5">
+      <div className="mb-6 mt-6 text-center">
+        <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--on-accent)]"><Store size={30} /></div>
+        <h1 className="text-3xl font-extrabold">Gera Saku</h1>
+        <SecretTag onUnlock={onSecret} />
+        <p className="mt-2 text-sm text-[var(--muted)]">Kasir, kas, invoice, HPP & target dalam satu saku.</p>
+      </div>
+      {!form ? (
+        <div className="space-y-3">
+          {existing && <Btn className="w-full !py-4" onClick={onContinue}>Lanjutkan {existing.profile.businessName}</Btn>}
+          <Btn variant="ghost" className="w-full !py-4" onClick={onDemo}><Play size={16} />Coba Mode Demo</Btn>
+          <Btn className="w-full !py-4" onClick={() => setForm({ businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '', qrisImage: '' })}><Store size={16} />Mulai Usaha Baru — Gratis</Btn>
+          <FileBtn className="w-full !py-4" accept=".json,application/json" onFile={restore}><Upload size={16} />Pindah HP / Pulihkan Backup .JSON</FileBtn>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {[['businessName', 'Nama Usaha', 'text'], ['ownerName', 'Nama Pemilik', 'text'], ['whatsapp', 'Nomor WhatsApp Aktif', 'tel'], ['bankAccount', 'No. Rekening', 'text']].map(([k, l, m]) => (
+            <Field key={k} label={l}><Input inputMode={m} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></Field>
+          ))}
+          <Field label="PIN Owner 4 Digit"><Input type="password" inputMode="numeric" maxLength={4} value={form.ownerPin} onChange={(e) => setForm({ ...form, ownerPin: e.target.value.replace(/\D/g, '') })} /></Field>
+          <FileBtn className="w-full" accept="image/*" onFile={(f) => readImage(f).then((qrisImage) => setForm((x) => ({ ...x, qrisImage })), () => toast('File gambar tidak valid'))}><QrCode size={14} />{form.qrisImage ? 'QRIS terpilih ✓' : 'Upload Foto QRIS Toko (opsional)'}</FileBtn>
+          <p className="text-[11px] text-[var(--muted)]">Nama usaha, nama pemilik & WhatsApp dikirim ke Project GERA untuk pendaftaran. Data kasir tetap di perangkat ini. QRIS di kasir aktif pada Juragan Pro.</p>
+          <Btn className="w-full" disabled={!valid} onClick={() => {
+            if (!confirmOverwrite(form.businessName.trim())) return;
+            const { qrisImage, ...profile } = form;
+            onCreate({ ...defaultData(), profile: { ...profile, businessName: profile.businessName.trim(), ownerName: profile.ownerName.trim() }, qrisImage, pendingSync: true });
+          }}>Buat Toko</Btn>
+          <Btn variant="ghost" className="w-full" onClick={() => setForm(null)}>Kembali</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ───────────────────────── Root ───────────────────────── */
+const TABS = [
+  { id: 'kasir', label: 'Kasir', icon: ShoppingCart, View: KasirTab },
+  { id: 'kas', label: 'Kas', icon: Wallet, View: KasTab },
+  { id: 'invoice', label: 'Invoice', icon: FileText, View: InvoiceTab },
+  { id: 'hpp', label: 'HPP', icon: Calculator, View: HppTab },
+  { id: 'target', label: 'Target', icon: Target, View: TargetTab },
+];
+
+function GeraSaku() {
+  const [session, setSession] = useState(() => {
+    const mode = localStorage.getItem(KEY_SESSION);
+    const data = mode === 'user' ? loadData(KEY_USER) : mode === 'demo' ? loadData(KEY_DEMO) : null;
+    return data ? { mode, data } : { mode: null, data: null };
+  });
+  const [theme, setTheme] = useState(() => localStorage.getItem(KEY_THEME) || 'light');
+  const [unlocked, setUnlocked] = useState(() => session.mode === 'demo');
+  const [tab, setTab] = useState('kasir');
+  const [pinThen, setPinThen] = useState(null);
+  const [upgrade, setUpgrade] = useState(false);
+  const [voidReq, setVoidReq] = useState(null);
+  const [settings, setSettings] = useState(false);
+  const [dev, setDev] = useState(false);
+  const [rename, setRename] = useState(null);
+  const [toastMsg, setToast] = useState('');
+  const [printJob, setPrintJob] = useState(null);
+  const { mode, data } = session;
+
+  const toast = (m) => setToast(m);
+  const update = (fn) => setSession((s) => (s.data ? { ...s, data: fn(s.data) } : s));
+
+  useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(''), 2800); return () => clearTimeout(t); }, [toastMsg]);
+  useEffect(() => { localStorage.setItem(KEY_THEME, theme); }, [theme]);
+  useEffect(() => {
+    if (!mode || !data) return;
+    try { localStorage.setItem(mode === 'user' ? KEY_USER : KEY_DEMO, JSON.stringify(data)); localStorage.setItem(KEY_SESSION, mode); }
+    catch { toast('Penyimpanan penuh! Export backup lalu hapus foto.'); }
+  }, [mode, data]);
+  useEffect(() => { if (printJob) { const t = setTimeout(() => window.print(), 250); return () => clearTimeout(t); } }, [printJob]);
+
+  /* Sync Supabase di background: kirim pendaftaran tertunda + cek status Pro */
+  const profileKey = mode === 'user' ? `${data.profile.businessName}|${data.profile.whatsapp}` : '';
+  useEffect(() => {
+    if (!profileKey) return;
+    let alive = true;
+    const run = async () => {
+      if (data.pendingSync && (await sbRegister(data.profile)) && alive) update((d) => ({ ...d, pendingSync: false }));
+      if (!data.isPro && (await sbCheckPro(data.profile)) && alive) { update((d) => ({ ...d, isPro: true })); toast('Juragan Pro aktif 🎉'); }
+    };
+    run();
+    window.addEventListener('online', run);
+    return () => { alive = false; window.removeEventListener('online', run); };
+  }, [profileKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const enter = (nextMode, nextData) => {
+    setSession({ mode: nextMode, data: nextData });
+    setUnlocked(nextMode === 'demo'); setTab('kasir'); setSettings(false);
+  };
+  const exit = () => { localStorage.removeItem(KEY_SESSION); setSession({ mode: null, data: null }); setSettings(false); };
+
+  const requireOwner = (fn) => (unlocked ? fn() : setPinThen(() => fn));
+  const requirePro = (fn) => (data.isPro ? fn() : setUpgrade(true));
+  const askVoid = (info, apply) => setVoidReq({
+    ...info,
+    apply: (reason) => {
+      update((d) => ({ ...apply(d, reason), logs: [{ id: uid(), date: new Date().toISOString(), cashier: d.shift?.cashier || 'Owner', ...info, reason }, ...d.logs] }));
+      setVoidReq(null); toast('Void tercatat di log');
+    },
+  });
+  const print = (node) => setPrintJob({ node, n: Date.now() });
+
+  const dark = theme === 'dark';
+  const accent = data?.isPro ? data.customBranding.accent : DEFAULT_ACCENT;
+  const vars = {
+    '--accent': accent, '--on-accent': textOn(accent),
+    '--bg': dark ? '#181b22' : '#FFFFFF', '--card': dark ? '#222630' : '#FFFFFF',
+    '--text': dark ? '#F8FAFC' : '#2a2e39', '--muted': dark ? '#9aa3b5' : '#6b7280', '--line': dark ? '#323846' : '#e5e7eb',
+    colorScheme: theme,
+  };
+  const themeBtn = <button type="button" aria-label="Ganti tema" onClick={() => setTheme(dark ? 'light' : 'dark')} className="rounded-xl border border-[var(--line)] p-2">{dark ? <Sun size={16} /> : <Moon size={16} />}</button>;
+  const active = TABS.find((t) => t.id === (unlocked ? tab : 'kasir')) || TABS[0];
+  const labelOf = (t) => (data?.isPro && str(data.customBranding.tabLabels[t.id])) || t.label;
+  const View = active.View;
+
+  return (
+    <Ctx.Provider value={{ data, update, toast, askVoid, requirePro, print }}>
+      <style>{`#gera-print{display:none}@media print{body>*:not(#gera-print){display:none!important}#gera-print{display:block!important;color:#000;background:#fff;font:12px system-ui,sans-serif;padding:8px}}`}</style>
+      <div style={vars} className="min-h-[100dvh] bg-slate-900 text-[var(--text)] tabular-nums md:flex md:items-center md:justify-center md:p-4">
+        <div className="relative mx-auto flex h-[100dvh] w-full max-w-md flex-col overflow-hidden bg-[var(--bg)] md:h-[min(900px,94dvh)] md:rounded-[2rem] md:border-4 md:border-slate-700 md:shadow-2xl">
+          {!data ? (
+            <>
+              <div className="flex justify-end p-3 pb-0">{themeBtn}</div>
+              <Welcome existing={loadData(KEY_USER)} toast={toast} onSecret={() => setDev(true)}
+                onDemo={() => enter('demo', loadData(KEY_DEMO) || demoData())}
+                onContinue={() => enter('user', loadData(KEY_USER))}
+                onCreate={(d) => enter('user', d)}
+                onRestore={(d) => enter('user', d)} />
+            </>
+          ) : (
+            <>
+              {mode === 'demo' && (
+                <div className="flex items-center justify-between gap-2 bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-900">
+                  <span>Mode Demo (PIN 1234)</span>
+                  <button type="button" className="underline" onClick={() => { localStorage.removeItem(KEY_DEMO); exit(); }}>Keluar / Buat akun kosong</button>
+                </div>
+              )}
+              <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {data.isPro && data.customBranding.logo && <img src={data.customBranding.logo} alt="" className="h-9 w-9 rounded-xl object-cover" />}
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-extrabold">{data.profile.businessName} {data.isPro && <span className="rounded bg-amber-400 px-1 text-[9px] text-slate-900">PRO</span>}</p>
+                    <p className="text-[10px] text-[var(--muted)]">Gera Saku <SecretTag onUnlock={() => setDev(true)} /></p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                  {themeBtn}
+                  {unlocked
+                    ? <button type="button" aria-label="Kunci Layar ke Mode Kasir" title="Kunci Layar ke Mode Kasir" onClick={() => { setUnlocked(false); setTab('kasir'); setSettings(false); }} className="flex items-center gap-1 rounded-xl border border-[var(--line)] px-2 text-[10px] font-bold"><Unlock size={14} />Kunci</button>
+                    : <button type="button" aria-label="Buka mode Owner" onClick={() => requireOwner(() => {})} className="rounded-xl border border-[var(--line)] p-2"><Lock size={16} /></button>}
+                  <button type="button" aria-label="Pengaturan" onClick={() => requireOwner(() => setSettings(true))} className="relative rounded-xl border border-[var(--line)] p-2"><Settings size={16} />{!unlocked && <Lock size={9} className="absolute right-0.5 top-0.5" />}</button>
+                </div>
+              </header>
+              <main className="flex-1 overflow-y-auto p-3"><View /></main>
+              <nav className="grid grid-cols-5 border-t border-[var(--line)] bg-[var(--card)]">
+                {TABS.map((t) => {
+                  const Icon = t.icon, locked = !unlocked && t.id !== 'kasir', on = active.id === t.id;
+                  return (
+                    <div key={t.id} className="relative">
+                      <button type="button" onClick={() => (t.id === 'kasir' ? setTab(t.id) : requireOwner(() => setTab(t.id)))} className={`flex w-full flex-col items-center gap-0.5 py-2 text-[10px] font-semibold ${on ? '' : 'text-[var(--muted)]'}`}>
+                        <span className={`rounded-lg px-3 py-1 ${on ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{locked ? <Lock size={16} /> : <Icon size={16} />}</span>
+                        <span className="max-w-full truncate px-0.5">{labelOf(t)}</span>
+                      </button>
+                      <button type="button" aria-label={`Ubah label ${t.label}`} title="Ubah label (Pro)" onClick={() => requireOwner(() => requirePro(() => setRename({ id: t.id, value: labelOf(t) })))} className="absolute right-0.5 top-0.5 p-0.5 text-[var(--muted)]">
+                        <Pencil size={9} />{!data.isPro && <span className="text-[7px]">🔒</span>}
+                      </button>
+                    </div>
+                  );
+                })}
+              </nav>
+              {settings && <SettingsModal isDemo={mode === 'demo'} onClose={() => setSettings(false)} onExit={exit} />}
+              {voidReq && <VoidModal request={voidReq} onCancel={() => setVoidReq(null)} />}
+              {pinThen && <PinModal onClose={() => setPinThen(null)} onSuccess={() => { setUnlocked(true); pinThen(); setPinThen(null); }} />}
+              {upgrade && <UpgradeModal onClose={() => setUpgrade(false)} />}
+              {rename && (
+                <Modal title="Ubah Label Tab" onClose={() => setRename(null)}>
+                  <Input autoFocus maxLength={12} value={rename.value} onChange={(e) => setRename({ ...rename, value: e.target.value })} />
+                  <Btn className="w-full" onClick={() => { update((d) => ({ ...d, customBranding: { ...d.customBranding, tabLabels: { ...d.customBranding.tabLabels, [rename.id]: rename.value.trim() } } })); setRename(null); }}>Simpan</Btn>
+                </Modal>
+              )}
+            </>
+          )}
+          {dev && <DevConsole data={data} update={update} toast={toast} onClose={() => setDev(false)} />}
+          {toastMsg && <div role="status" className="pointer-events-none absolute inset-x-4 top-14 z-[70] rounded-xl bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-white shadow-lg">{toastMsg}</div>}
+        </div>
+      </div>
+      {printJob && createPortal(<div id="gera-print" key={printJob.n}>{printJob.node}</div>, document.body)}
+    </Ctx.Provider>
+  );
+}
+
+class ErrorBoundary extends React.Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div style={{ padding: 24, fontFamily: 'system-ui', textAlign: 'center' }}>
+        <h2>Terjadi kesalahan</h2>
+        <p>Data Anda masih tersimpan di perangkat ini.</p>
+        <button type="button" onClick={() => { localStorage.removeItem(KEY_SESSION); window.location.reload(); }}>Kembali ke halaman depan</button>
+      </div>
+    );
+  }
+}
+
+export default function App() {
+  return <ErrorBoundary><GeraSaku /></ErrorBoundary>;
+                }
