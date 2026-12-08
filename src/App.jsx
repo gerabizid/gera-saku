@@ -1,22 +1,26 @@
 // Gera Saku (by Project GERA) — All-in-One Business & POS Toolkit untuk UMKM
-// Data operasional: 100% localStorage. Supabase: hanya pendaftaran & status Pro (opsional).
+// Data operasional: localStorage per akun. Supabase: login (Auth) & status langganan (tabel gera_saku_users).
 import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ShoppingCart, Wallet, FileText, Calculator, Target, Settings, Sun, Moon, Lock, Unlock,
+  Home, Wallet, FileText, Calculator, User, Settings, Sun, Moon, Lock,
   Plus, Minus, Trash2, X, Pencil, Download, Upload, Printer, MessageCircle,
-  ChevronLeft, ChevronRight, Coffee, Store, Play, QrCode, Copy,
+  ChevronLeft, ChevronRight, Coffee, Store, Play, QrCode, Copy, ArrowUpCircle, ClipboardList,
+  ShoppingCart, Check, LogOut,
 } from 'lucide-react';
 
 /* ───────────────────────── Konstanta & util ───────────────────────── */
-const KEY_USER = 'gera_saku_user';
 const KEY_DEMO = 'gera_saku_demo';
 const KEY_SESSION = 'gera_saku_session';
 const KEY_THEME = 'gera_saku_theme';
+const KEY_ACCOUNTS = 'gera_saku_accounts'; // hash password untuk masuk saat offline
+const KEY_LEGACY = 'gera_saku_user'; // data versi sebelum ada akun
+const dataKey = (username) => `gera_saku_data_${username}`;
 const ADMIN_WA = '628111303098';
-const DEV_PIN = '130398';
-const SALT_PRO = 'GERA::PRO::s4ku-2026';
-const SALT_RST = 'GERA::RST::s4ku-2026';
+const DEV_PIN = import.meta.env.VITE_DEV_PIN || '130398';
+const SECRET_SALT = import.meta.env.VITE_SECRET_SALT || 'PROJECT_GERA_2026_SECRET';
+const PRICE = 'Rp 9.800';
+const DAY = 86400000;
 const FREE_CATEGORIES = 2;
 const FREE_PRODUCTS = 5;
 const DEFAULT_ACCENT = '#61E3FC';
@@ -38,38 +42,54 @@ const iso = (v) => { const d = new Date(v || Date.now()); return Number.isNaN(d.
 const dayKey = (d) => new Date(d).toLocaleDateString('en-CA');
 const isToday = (d) => dayKey(d) === dayKey(Date.now());
 const fmtDate = (d) => new Date(d).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+const fmtDay = (d) => new Date(d).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
 const waNumber = (n) => { const d = str(n).replace(/\D/g, ''); return d.startsWith('0') ? '62' + d.slice(1) : d.startsWith('8') ? '62' + d : d; };
 const waLink = (n, text) => `https://wa.me/${waNumber(n)}?text=${encodeURIComponent(text)}`;
 const openWa = (n, text) => window.open(waLink(n, text), '_blank', 'noopener');
 const textOn = (hex) => {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  return r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#0f172a' : '#ffffff';
+  return r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#2A2E39' : '#ffffff';
 };
+const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 
-/* Hash deterministik (FNV-1a) untuk License Key & Reset Code, terikat Nama Usaha */
-const normName = (s) => str(s).trim().toLowerCase().replace(/\s+/g, ' ');
-function hash4(input) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) { h ^= input.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-  return h.toString(36).toUpperCase().padStart(4, '0').slice(-4);
+/* Username → email tersembunyi untuk Supabase Auth */
+const normUser = (s) => str(s).toLowerCase().replace(/\s+/g, '').replace(/@gerasaku\.id$/, '');
+const emailOf = (u) => (u.includes('@') ? u : `${u}@gerasaku.id`);
+
+/* Hash SHA-256 (sama persis dengan fungsi di supabase.sql) */
+async function sha(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-const licenseFor = (name) => {
-  const letters = str(name).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4).padEnd(4, 'X');
-  return `GERAPRO-${letters}-${hash4(SALT_PRO + normName(name))}`;
+const hash4 = async (text) => (await sha(text)).slice(0, 4).toUpperCase();
+const yymm = (offset = 0) => {
+  const d = new Date(), m = new Date(d.getFullYear(), d.getMonth() + offset, 1);
+  return String(m.getFullYear()).slice(2) + String(m.getMonth() + 1).padStart(2, '0');
 };
-const resetCodeFor = (name) => `RST-${hash4(SALT_RST + normName(name))}`;
-const sameCode = (a, b) => str(a).trim().toUpperCase() === b;
+const userTag = (u) => u.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4).padEnd(4, 'X');
+const licenseFor = async (u, period) => `GERAPRO-${period}-${userTag(u)}-${await hash4(`${SECRET_SALT}:${u}:${period}`)}`;
+const resetCodeFor = async (u) => `RST-${await hash4(`${SECRET_SALT}:RST:${u}`)}`;
+/* Periode kode hanya berlaku bulan lalu, bulan ini, atau bulan depan */
+async function checkLicense(u, input) {
+  const key = str(input).trim().toUpperCase();
+  const period = key.split('-')[1];
+  if (![yymm(-1), yymm(0), yymm(1)].includes(period)) return null;
+  return key === (await licenseFor(u, period)) ? key : null;
+}
+const proActive = (d) => d.forcePro ?? new Date(d.proExpiresAt || 0).getTime() > Date.now();
+const daysLeft = (d) => Math.max(0, Math.ceil((new Date(d.proExpiresAt || 0).getTime() - Date.now()) / DAY));
+const later = (a, b) => (new Date(a || 0) > new Date(b || 0) ? a : b);
 
 /* ───────────────────────── Model data & migrasi ───────────────────────── */
 const defaultData = () => ({
   version: 2,
   profile: { businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '0000' },
-  isPro: false,
+  proExpiresAt: '', usedKeys: [], pendingKeys: [],
   qrisImage: '',
-  customBranding: { logo: '', receiptGreeting: 'Terima kasih sudah belanja!', invoiceNote: '', accent: DEFAULT_ACCENT, tabLabels: {} },
+  customBranding: { logo: '', receiptGreeting: 'Terima kasih sudah belanja!', invoiceNote: '', accent: DEFAULT_ACCENT },
   categories: [], products: [], cart: [], transactions: [], cashflow: [], receivables: [], invoices: [], logs: [],
   shift: null, shiftHistory: [],
-  target: { fixedCost: 0, capital: 0, targetProfit: 0, workDays: 26 },
+  target: { fixedCost: 0, capital: 0, workDays: 26, planPortions: 0 },
   pendingSync: false,
 });
 
@@ -109,6 +129,21 @@ function fromV1(r) {
   };
 }
 
+const migrateIngredient = (i) => ({ id: str(i.id) || uid(), name: str(i.name), buyPrice: pos(i.buyPrice), buyQty: pos(i.buyQty) || 1, unit: str(i.unit, 'pcs'), useQty: pos(i.useQty) });
+const hppOf = (list) => Math.round(list.reduce((s, i) => s + (pos(i.buyQty) ? (pos(i.buyPrice) / pos(i.buyQty)) * pos(i.useQty) : 0), 0));
+
+/* Resep versi pertama (pustaka bahan + resep) → ingredients per menu */
+function oldRecipe(legacy, productId) {
+  const p = arr(legacy.produk).find((x) => x.id === productId);
+  if (!p) return [];
+  const rows = arr(p.resep).map((r) => {
+    const b = arr(legacy.bahan).find((x) => x.id === r.bid);
+    return b ? { name: b.nama, buyPrice: b.harga, buyQty: b.qty, unit: b.satuan, useQty: r.qty } : null;
+  }).filter(Boolean);
+  if (num(p.extra) > 0) rows.push({ name: 'Kemasan / lainnya', buyPrice: p.extra, buyQty: 1, unit: 'porsi', useQty: 1 });
+  return rows;
+}
+
 /* Menerima data versi lama/tidak lengkap dan selalu mengembalikan struktur yang aman */
 function migrate(input) {
   const unwrapped = unwrap(input);
@@ -129,7 +164,8 @@ function migrate(input) {
   const products = arr(r.products || r.menus || r.menu).map((x) => {
     const ref = str(x.categoryId || x.category);
     const cat = categories.find((c) => c.id === ref || c.name === ref);
-    return { id: str(x.id) || uid(), name: str(x.name, 'Menu'), categoryId: cat ? cat.id : general(), hpp: pos(x.hpp ?? x.cost), price: pos(x.price ?? x.sellPrice), image: img(x.image) };
+    const list = arr(x.ingredients).length ? arr(x.ingredients) : oldRecipe(obj(r.legacy), x.id);
+    return { id: str(x.id) || uid(), name: str(x.name, 'Menu'), categoryId: cat ? cat.id : general(), hpp: pos(x.hpp ?? x.cost), price: pos(x.price ?? x.sellPrice), image: img(x.image), ingredients: list.map(migrateIngredient) };
   });
 
   return {
@@ -142,14 +178,15 @@ function migrate(input) {
       bankAccount: str(pick(p.bankAccount, p.rekening, r.bankAccount)),
       ownerPin: /^\d{4}$/.test(pin) ? pin : '0000',
     },
-    isPro: r.isPro === true,
+    proExpiresAt: r.proExpiresAt ? iso(r.proExpiresAt) : '',
+    usedKeys: Array.isArray(r.usedKeys) ? r.usedKeys.filter((k) => typeof k === 'string') : [],
+    pendingKeys: Array.isArray(r.pendingKeys) ? r.pendingKeys.filter((k) => typeof k === 'string') : [],
     qrisImage: img(r.qrisImage || p.qrisImage),
     customBranding: {
       logo: img(b.logo),
       receiptGreeting: str(b.receiptGreeting, d.customBranding.receiptGreeting),
       invoiceNote: str(b.invoiceNote),
       accent: /^#[0-9a-f]{6}$/i.test(accent) ? accent : DEFAULT_ACCENT,
-      tabLabels: obj(b.tabLabels),
     },
     categories,
     products,
@@ -176,7 +213,7 @@ function migrate(input) {
     })),
     shift: r.shift && typeof r.shift === 'object' ? { id: str(r.shift.id) || uid(), cashier: str(r.shift.cashier, 'Kasir'), openingCash: pos(r.shift.openingCash), openedAt: iso(r.shift.openedAt) } : null,
     shiftHistory: arr(r.shiftHistory),
-    target: { fixedCost: pos(t.fixedCost), capital: pos(t.capital), targetProfit: pos(t.targetProfit), workDays: Math.min(31, Math.max(1, num(t.workDays) || 26)) },
+    target: { fixedCost: pos(t.fixedCost), capital: pos(t.capital), workDays: Math.min(31, Math.max(1, num(t.workDays) || 26)), planPortions: pos(t.planPortions) },
     pendingSync: r.pendingSync === true,
   };
 }
@@ -188,10 +225,7 @@ function loadData(key) {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    if (isV1(parsed)) {
-      if (key === KEY_DEMO) return demoData(); // demo lama cukup dibuat ulang
-      if (!localStorage.getItem(key + '_v1')) localStorage.setItem(key + '_v1', raw); // salinan asli sebelum ditimpa
-    }
+    if (key === KEY_DEMO && (isV1(parsed) || !arr(parsed.products)[0]?.ingredients)) return demoData(); // demo lama dibuat ulang
     return migrate(parsed);
   } catch { localStorage.setItem(key + '_corrupt', raw); return null; } // jangan buang data rusak
 }
@@ -201,8 +235,16 @@ function demoData() {
   const ago = (days, h = 10) => { const x = new Date(); x.setDate(x.getDate() - days); x.setHours(h, 15, 0, 0); return x.toISOString(); };
   d.profile = { businessName: 'Gera Kopi & Toast', ownerName: 'Gera', whatsapp: '081234567890', bankAccount: 'BCA 1234567890 a.n. Gera', ownerPin: '1234' };
   d.categories = [{ id: 'c1', name: 'Kopi' }, { id: 'c2', name: 'Toast' }];
-  const P = (id, name, categoryId, hpp, price) => ({ id, name, categoryId, hpp, price, image: '' });
-  d.products = [P('p1', 'Kopi Susu Gera', 'c1', 7000, 18000), P('p2', 'Americano', 'c1', 4000, 15000), P('p3', 'Cappuccino', 'c1', 8000, 22000), P('p4', 'Toast Coklat Keju', 'c2', 9000, 20000), P('p5', 'Toast Telur Smoked Beef', 'c2', 13000, 28000)];
+  const I = (name, buyPrice, buyQty, unit, useQty) => ({ id: uid(), name, buyPrice, buyQty, unit, useQty });
+  const P = (id, name, categoryId, price, ingredients) => ({ id, name, categoryId, price, ingredients, hpp: hppOf(ingredients), image: '' });
+  const kopi = (g) => I('Biji kopi', 180000, 1000, 'gram', g), susu = (ml) => I('Susu UHT', 18000, 1000, 'ml', ml), cup = I('Cup & sedotan', 40000, 50, 'pcs', 1), roti = I('Roti tawar', 16000, 10, 'lembar', 2);
+  d.products = [
+    P('p1', 'Kopi Susu Gera', 'c1', 18000, [kopi(18), susu(120), I('Gula aren', 30000, 1000, 'ml', 25), cup]),
+    P('p2', 'Americano', 'c1', 15000, [kopi(18), cup]),
+    P('p3', 'Cappuccino', 'c1', 22000, [kopi(18), susu(180), cup]),
+    P('p4', 'Toast Coklat Keju', 'c2', 20000, [roti, I('Selai coklat', 45000, 500, 'gram', 30), I('Keju slice', 20000, 10, 'lembar', 1)]),
+    P('p5', 'Toast Telur Smoked Beef', 'c2', 28000, [roti, I('Telur', 28000, 16, 'butir', 1), I('Smoked beef', 55000, 20, 'lembar', 2)]),
+  ];
   for (let i = 0; i < 8; i++) {
     const p = d.products[i % 5], qty = 1 + (i % 3), id = 'demo' + i, date = ago(i % 4, 8 + i);
     d.transactions.push({ id, date, cashier: 'Sari', items: [{ id: id + 'i', productId: p.id, name: p.name, qty, price: p.price, hpp: p.hpp }], total: p.price * qty, method: i % 3 ? 'Tunai' : 'Transfer', shiftId: '', voided: false, voidReason: '' });
@@ -212,30 +254,66 @@ function demoData() {
   d.cashflow.push({ id: 'cfa', date: ago(10), type: 'in', amount: 1500000, hpp: 0, note: 'Setoran modal', method: 'Transfer', source: 'manual', refId: '' });
   d.receivables = [{ id: 'r1', date: ago(2), name: 'Pak Budi', whatsapp: '081200000001', amount: 120000, hpp: 50000, note: 'Pesanan rapat', paid: false, invoiceId: '' }];
   d.logs = [{ id: 'l1', date: ago(1), cashier: 'Sari', action: 'Kurangi item', item: 'Americano x1', amount: 15000, reason: 'Salah Input Kasir' }];
-  d.target = { fixedCost: 3000000, capital: 15000000, targetProfit: 4000000, workDays: 26 };
+  d.target = { fixedCost: 3000000, capital: 15000000, workDays: 26, planPortions: 30 };
   return d;
 }
 
-/* ───────────────────────── Supabase REST (non-blocking, aman offline) ───────────────────────── */
-const sbFetch = (path, opts = {}) => fetch(`${SB_URL}/rest/v1/${path}`, {
-  ...opts,
-  headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}`, 'Content-Type': 'application/json', ...opts.headers },
+/* ───────────────────────── Supabase REST & Auth (tanpa library) ───────────────────────── */
+async function sbFetch(path, { token, headers, ...opts } = {}) {
+  const res = await fetch(`${SB_URL}${path}`, {
+    ...opts,
+    headers: { apikey: SB_KEY, Authorization: `Bearer ${token || SB_KEY}`, 'Content-Type': 'application/json', ...headers },
+  });
+  const body = await res.text();
+  let json = null;
+  try { json = body ? JSON.parse(body) : null; } catch { /* bukan JSON */ }
+  return { ok: res.ok, status: res.status, json };
+}
+const errText = (r) => str(r.json?.error_code || r.json?.code) + ' ' + str(r.json?.msg || r.json?.message || r.json?.error_description);
+const post = (path, body, token, headers) => sbFetch(path, { method: 'POST', body: JSON.stringify(body), token, headers });
+const toSession = (u, j) => ({ username: u, token: j.access_token, refresh: j.refresh_token, userId: j.user?.id, expires: Date.now() + (j.expires_in || 3600) * 1000 });
+
+const NAME_TAKEN = 'Username sudah digunakan pengguna lain, silakan coba kombinasi lain';
+async function authSignUp(u, password) {
+  const r = await post('/auth/v1/signup', { email: emailOf(u), password });
+  if (!r.ok) throw new Error(/already|exists/i.test(errText(r)) ? NAME_TAKEN : `Pendaftaran gagal: ${errText(r).trim()}`);
+  if (!r.json?.access_token) {
+    if (r.json?.identities && r.json.identities.length === 0) throw new Error(NAME_TAKEN);
+    throw new Error('Pendaftaran belum aktif: matikan "Confirm email" di Supabase (Authentication).');
+  }
+  return toSession(u, r.json);
+}
+async function authSignIn(u, password) {
+  const r = await post('/auth/v1/token?grant_type=password', { email: emailOf(u), password });
+  if (!r.ok) throw new Error(r.status === 400 ? 'Username atau password salah' : `Gagal masuk: ${errText(r).trim()}`);
+  return toSession(u, r.json);
+}
+async function freshSession(s) {
+  if (!s.refresh || s.expires - Date.now() > 60000) return s;
+  const r = await post('/auth/v1/token?grant_type=refresh_token', { refresh_token: s.refresh });
+  return r.ok ? toSession(s.username, r.json) : s;
+}
+const profileRow = (s, p) => ({ user_id: s.userId, username: s.username, business_name: p.businessName, owner_name: p.ownerName, whatsapp: p.whatsapp });
+async function fetchRow(s) {
+  const r = await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}&select=business_name,owner_name,whatsapp,is_pro,pro_expires_at`, { token: s.token });
+  if (!r.ok) throw new Error(errText(r));
+  return r.json?.[0] || null;
+}
+async function insertRow(s, p) {
+  const r = await post('/rest/v1/gera_saku_users', profileRow(s, p), s.token, { Prefer: 'return=minimal' });
+  return r.ok || r.status === 409;
+}
+const updateRow = (s, p) => sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}`, {
+  method: 'PATCH', token: s.token, headers: { Prefer: 'return=minimal' },
+  body: JSON.stringify({ business_name: p.businessName, owner_name: p.ownerName, whatsapp: p.whatsapp }),
 });
-async function sbRegister(p) {
-  if (!SB_READY) return false;
-  try {
-    const res = await sbFetch('gera_saku_users', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ business_name: p.businessName, owner_name: p.ownerName, whatsapp: p.whatsapp }) });
-    return res.ok || res.status === 409; // 409 = sudah terdaftar
-  } catch { return false; }
+/* is_pro hanya bisa diubah server lewat fungsi ini, setelah kode diverifikasi ulang */
+async function serverActivate(s, key) {
+  const r = await post('/rest/v1/rpc/gera_saku_activate', { p_key: key }, s.token);
+  if (!r.ok) throw new Error(errText(r));
+  return r.json; // tanggal kedaluwarsa, atau null jika kode ditolak
 }
-async function sbCheckPro(p) {
-  if (!SB_READY) return false;
-  try {
-    // Lewat RPC (lihat supabase.sql) agar anon key tidak bisa membaca daftar seluruh user
-    const res = await sbFetch('rpc/gera_saku_check_pro', { method: 'POST', body: JSON.stringify({ p_business_name: p.businessName, p_whatsapp: p.whatsapp }) });
-    return res.ok && (await res.json()) === true;
-  } catch { return false; }
-}
+const addDays = (current) => new Date(Math.max(Date.now(), new Date(current || 0).getTime()) + 30 * DAY).toISOString();
 
 /* ───────────────────────── File helpers ───────────────────────── */
 function download(name, content, type) {
@@ -259,8 +337,8 @@ const readImage = (file, max = 600) => new Promise((resolve, reject) => {
 });
 const readBackup = async (file) => {
   const raw = JSON.parse(await file.text());
-  if (!looksLikeBackup(raw)) throw new Error('bukan backup');
-  return migrate(raw);
+  if (!looksLikeBackup(raw)) throw new Error('bukan cadangan');
+  return { next: migrate(raw), username: str(raw.username) };
 };
 const csvCell = (v) => {
   let s = String(v ?? '');
@@ -273,7 +351,7 @@ const Ctx = createContext(null);
 const useApp = () => useContext(Ctx);
 
 const inputCls = 'w-full rounded-xl border border-[var(--line)] bg-[var(--bg)] text-[var(--text)] px-3 py-2.5 text-sm outline-none focus:border-[var(--accent)]';
-const cardCls = 'rounded-2xl border border-[var(--line)] bg-[var(--card)] p-3';
+const cardCls = 'rounded-2xl border border-[var(--line)] bg-[var(--card)] p-4 shadow-[0_2px_10px_rgba(0,0,0,0.03)]';
 
 function Btn({ children, variant = 'primary', className = '', ...props }) {
   const v = {
@@ -281,7 +359,7 @@ function Btn({ children, variant = 'primary', className = '', ...props }) {
     ghost: 'border border-[var(--line)] bg-[var(--card)]',
     danger: 'bg-red-500 text-white',
   }[variant];
-  return <button type="button" {...props} className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-sm font-semibold active:scale-95 disabled:opacity-40 ${v} ${className}`}>{children}</button>;
+  return <button type="button" {...props} className={`inline-flex items-center justify-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-sm font-semibold active:scale-95 disabled:opacity-40 ${v} ${className}`}>{children}</button>;
 }
 const Field = ({ label, children }) => <label className="block text-xs font-semibold text-[var(--muted)] space-y-1"><span>{label}</span>{children}</label>;
 const Input = (props) => <input {...props} className={`${inputCls} ${props.className || ''}`} />;
@@ -296,13 +374,14 @@ const Empty = ({ icon: Icon, title, hint }) => (
 );
 function Modal({ title, onClose, children, z = 'z-40' }) {
   return (
-    <div className={`fixed inset-0 ${z} flex items-end justify-center bg-black/60 sm:items-center sm:p-4`}>
-      <div className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl border border-[var(--line)] bg-[var(--card)] text-[var(--text)] sm:rounded-2xl">
-        <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+    <div className={`fixed inset-0 ${z} flex items-end justify-center bg-black/50`} onClick={onClose}>
+      <div role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-3xl bg-[var(--card)] text-[var(--text)] shadow-2xl">
+        <div className="mx-auto mt-2 h-1.5 w-10 shrink-0 rounded-full bg-[var(--muted)] opacity-30" />
+        <div className="flex items-center justify-between px-5 py-3">
           <h3 className="font-bold">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Tutup"><X size={20} /></button>
         </div>
-        <div className="space-y-3 overflow-y-auto p-4">{children}</div>
+        <div className="space-y-3 overflow-y-auto px-5 pb-6">{children}</div>
       </div>
     </div>
   );
@@ -322,14 +401,14 @@ function DocHeader({ data, title }) {
   const b = data.customBranding;
   return (
     <div style={{ textAlign: 'center', marginBottom: 12 }}>
-      {data.isPro && b.logo && <img src={b.logo} alt="" style={{ height: 64, margin: '0 auto 6px' }} />}
+      {proActive(data) && b.logo && <img src={b.logo} alt="" style={{ height: 64, margin: '0 auto 6px' }} />}
       <div style={{ fontSize: 18, fontWeight: 800 }}>{data.profile.businessName}</div>
       <div>WA {data.profile.whatsapp || '-'}</div>
       <div style={{ fontWeight: 700, marginTop: 6 }}>{title}</div>
     </div>
   );
 }
-const Watermark = ({ data }) => (data.isPro ? null : <div style={{ textAlign: 'center', marginTop: 16, fontSize: 10, color: '#666' }}>{WATERMARK}</div>);
+const Watermark = ({ data }) => (proActive(data) ? null : <div style={{ textAlign: 'center', marginTop: 16, fontSize: 10, color: '#666' }}>{WATERMARK}</div>);
 function Table({ head, rows }) {
   const cell = { border: '1px solid #bbb', padding: '4px 6px', textAlign: 'left', verticalAlign: 'top' };
   return (
@@ -345,7 +424,7 @@ const Receipt = ({ data, trx }) => (
     <div>{fmtDate(trx.date)} · Kasir: {trx.cashier}</div>
     <Table head={['Item', 'Qty', 'Total']} rows={trx.items.map((i) => [i.name, i.qty, rp(i.qty * i.price)])} />
     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800 }}><span>TOTAL ({trx.method})</span><span>{rp(trx.total)}</span></div>
-    <div style={{ textAlign: 'center', marginTop: 12 }}>{data.isPro ? data.customBranding.receiptGreeting : 'Terima kasih sudah belanja!'}</div>
+    <div style={{ textAlign: 'center', marginTop: 12 }}>{proActive(data) ? data.customBranding.receiptGreeting : 'Terima kasih sudah belanja!'}</div>
     <Watermark data={data} />
   </div>
 );
@@ -360,12 +439,12 @@ const InvoiceDoc = ({ data, inv }) => (
     {!inv.paid && inv.dp > 0 && <div style={{ textAlign: 'right' }}>Dibayar {rp(inv.dp)} · Sisa {rp(inv.total - inv.dp)}</div>}
     {!inv.paid && data.profile.bankAccount && <div style={{ marginTop: 8 }}>Pembayaran ke: {data.profile.bankAccount}</div>}
     {inv.note && <div style={{ marginTop: 8 }}>Catatan: {inv.note}</div>}
-    {data.isPro && data.customBranding.invoiceNote && <div style={{ marginTop: 8 }}>{data.customBranding.invoiceNote}</div>}
+    {proActive(data) && data.customBranding.invoiceNote && <div style={{ marginTop: 8 }}>{data.customBranding.invoiceNote}</div>}
     <Watermark data={data} />
   </div>
 );
 
-/* ───────────────────────── Modal keamanan & monetisasi ───────────────────────── */
+/* ───────────────────────── Keamanan & monetisasi ───────────────────────── */
 function VoidModal({ request, onCancel }) {
   const [reason, setReason] = useState('');
   const submit = (r) => { if (r.trim().length >= 3) request.apply(r.trim()); };
@@ -382,24 +461,23 @@ function VoidModal({ request, onCancel }) {
 }
 
 function PinModal({ onClose, onSuccess }) {
-  const { data, update, toast } = useApp();
+  const { data, update, toast, account } = useApp();
   const [pin, setPin] = useState('');
   const [help, setHelp] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
-  const { businessName, ownerName, ownerPin } = data.profile;
   const type = (v) => {
     const clean = v.replace(/\D/g, '').slice(0, 4);
     setPin(clean); setError('');
     if (clean.length === 4) {
-      if (clean === ownerPin) onSuccess();
+      if (clean === data.profile.ownerPin) onSuccess();
       else { setError('PIN salah'); setPin(''); }
     }
   };
-  const reset = () => {
-    if (!sameCode(code, resetCodeFor(businessName))) return setError('Kode reset tidak valid');
+  const reset = async () => {
+    if (code.trim().toUpperCase() !== (await resetCodeFor(account))) return setError('Kode reset tidak valid');
     update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000' } }));
-    toast('PIN Owner di-reset ke 0000. Segera ganti di Pengaturan.');
+    toast('PIN Owner di-reset ke 0000. Segera ganti di Profil.');
     setHelp(false); setError(''); setCode('');
   };
   return (
@@ -412,8 +490,8 @@ function PinModal({ onClose, onSuccess }) {
         </>
       ) : (
         <>
-          <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin Project GERA, saya lupa PIN Owner.\nNama Usaha: ${businessName}\nNama Pemilik: ${ownerName}\nMohon Kode Reset.`)}><MessageCircle size={16} />Minta Kode Reset ke Admin via WA</Btn>
-          <Field label="Masukkan Kode Reset dari Admin (RST-...)"><Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="RST-XXXX" /></Field>
+          <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin Gera Saku, saya lupa PIN Owner.\nUsername: ${account}\nUsaha: ${data.profile.businessName}`)}><MessageCircle size={16} />Minta Kode Reset ke Admin via WA</Btn>
+          <Field label="Kode Reset Admin (RST-...)"><Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="RST-XXXX" /></Field>
           {error && <p className="text-sm text-red-500">{error}</p>}
           <Btn variant="ghost" className="w-full" onClick={reset}>Reset PIN ke 0000</Btn>
         </>
@@ -422,25 +500,50 @@ function PinModal({ onClose, onSuccess }) {
   );
 }
 
+const renewMessage = (account, business) => `Halo Admin Gera Saku, saya mau aktivasi / perpanjang Juragan Pro (${PRICE}/bulan) untuk Username: ${account} — Usaha: ${business}`;
+
 function UpgradeModal({ onClose }) {
-  const { data, update, toast } = useApp();
+  const { data, account, activate } = useApp();
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
-  const { businessName, ownerName } = data.profile;
-  const activate = () => {
-    if (!sameCode(key, licenseFor(businessName))) return setError('License Key tidak cocok dengan Nama Usaha ini');
-    update((d) => ({ ...d, isPro: true }));
-    toast('Juragan Pro aktif 🎉'); onClose();
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    const problem = await activate(key);
+    setBusy(false);
+    if (problem) setError(problem); else onClose();
   };
   return (
     <Modal title="Upgrade Juragan Pro" onClose={onClose} z="z-50">
-      <ul className="list-disc space-y-0.5 pl-5 text-xs text-[var(--muted)]">
-        {['Unlimited kategori & menu', 'QRIS & foto produk', 'Export Excel & laporan PDF', 'Tagih piutang via WA', 'Harga aplikasi online & progress BEP', 'Tanpa watermark, logo & kustomisasi penuh'].map((x) => <li key={x}>{x}</li>)}
+      <div className="rounded-2xl bg-[var(--accent)] p-4 text-[var(--on-accent)]">
+        <p className="text-sm font-semibold">Juragan Pro</p>
+        <p className="text-2xl font-extrabold tabular-nums">{PRICE} <span className="text-sm">/ Bulan (30 Hari)</span></p>
+      </div>
+      <ul className="space-y-1 text-sm">
+        {['Kategori & menu tanpa batas', 'Foto QRIS toko di kasir', 'Foto produk', 'Export Excel & cetak laporan PDF', 'Tagih piutang 1-klik via WA', 'Simulasi harga aplikasi online', 'Progress BEP harian', 'Logo usaha, salam struk, warna tema & tanpa watermark'].map((x) => (
+          <li key={x} className="flex items-center gap-2"><Check size={14} />{x}</li>
+        ))}
       </ul>
-      <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin, saya mau upgrade Juragan Pro.\nNama Usaha: ${businessName}\nNama Pemilik: ${ownerName}`)}><MessageCircle size={16} />Upgrade via WhatsApp</Btn>
-      <Field label="Masukkan License Key (GERAPRO-...)"><Input value={key} onChange={(e) => { setKey(e.target.value); setError(''); }} placeholder="GERAPRO-XXXX-XXXX" /></Field>
+      <Btn className="w-full !py-3.5" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName))}><MessageCircle size={16} />Aktivasi / Perpanjang via WhatsApp</Btn>
+      <Field label="Masukkan License Key (GERAPRO-...)"><Input value={key} onChange={(e) => { setKey(e.target.value); setError(''); }} placeholder="GERAPRO-YYMM-XXXX-XXXX" /></Field>
       {error && <p className="text-sm text-red-500">{error}</p>}
-      <Btn variant="ghost" className="w-full" onClick={activate}>Aktifkan</Btn>
+      <Btn variant="ghost" className="w-full" disabled={busy || !key.trim()} onClick={submit}>{busy ? 'Memeriksa…' : 'Aktifkan'}</Btn>
+    </Modal>
+  );
+}
+
+function HelpModal({ onClose, onSecret }) {
+  const guide = [
+    ['Buka shift', 'Beranda → Buka Mode Kasir → isi Nama Kasir & Modal Awal Laci.'],
+    ['Hitung HPP & BEP', 'Tab HPP → buat kategori → tambah menu beserta bahan bakunya. Segmen Balik Modal menghitung target porsi harian.'],
+    ['Pindah HP', 'Di HP lama: Profil → Simpan Cadangan Data. Di HP baru: masuk akun yang sama → Profil → Pulihkan Data Toko.'],
+    ['Kunci kasir', 'Profil → Kunci Layar ke Mode Kasir. Karyawan hanya bisa jualan.'],
+  ];
+  return (
+    <Modal title="Dokumentasi & Support" onClose={onClose}>
+      {guide.map(([t, d]) => <div key={t} className={cardCls}><p className="text-sm font-bold">{t}</p><p className="text-xs text-[var(--muted)]">{d}</p></div>)}
+      <Btn className="w-full" onClick={() => openWa(ADMIN_WA, 'Halo Admin Gera Saku, saya butuh bantuan.')}><MessageCircle size={16} />WhatsApp Support</Btn>
+      <p className="text-center"><SecretTag onUnlock={onSecret} /></p>
     </Modal>
   );
 }
@@ -449,15 +552,20 @@ function UpgradeModal({ onClose }) {
 function DevConsole({ data, update, toast, onClose }) {
   const [ok, setOk] = useState(false);
   const [pin, setPin] = useState('');
-  const [licName, setLicName] = useState('');
-  const [rstName, setRstName] = useState('');
+  const [licUser, setLicUser] = useState('');
+  const [period, setPeriod] = useState(yymm(0));
+  const [license, setLicense] = useState('');
+  const [rstUser, setRstUser] = useState('');
+  const [rst, setRst] = useState('');
   const [status, setStatus] = useState(SB_READY ? 'Mengecek…' : 'Offline Fallback (env belum diisi)');
   useEffect(() => {
     if (!ok || !SB_READY) return;
-    sbFetch('rpc/gera_saku_check_pro', { method: 'POST', body: JSON.stringify({ p_business_name: '__ping__', p_whatsapp: '' }) })
-      .then((r) => setStatus(r.ok ? 'Connected' : `Offline Fallback (HTTP ${r.status})`))
+    sbFetch('/rest/v1/gera_saku_users?select=user_id&limit=1')
+      .then((r) => setStatus(r.ok ? 'Connected' : `Offline Fallback (HTTP ${r.status}: ${errText(r).trim()})`))
       .catch(() => setStatus('Offline Fallback (jaringan)'));
   }, [ok]);
+  useEffect(() => { const u = normUser(licUser); if (u) licenseFor(u, period).then(setLicense); else setLicense(''); }, [licUser, period]);
+  useEffect(() => { const u = normUser(rstUser); if (u) resetCodeFor(u).then(setRst); else setRst(''); }, [rstUser]);
 
   if (!ok) {
     return (
@@ -471,7 +579,6 @@ function DevConsole({ data, update, toast, onClose }) {
   let chars = 0;
   for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); chars += k.length + (localStorage.getItem(k) || '').length; }
   const kb = chars / 1024;
-
   const inject = () => {
     update((d) => {
       const trx = [], cash = [], logs = [];
@@ -485,54 +592,63 @@ function DevConsole({ data, update, toast, onClose }) {
     });
     toast('20 transaksi & log void dummy ditambahkan');
   };
-  const H = ({ children }) => <h4 className="text-sm font-bold">{children}</h4>;
+  const hardReset = () => {
+    if (!window.confirm('Hapus SEMUA data Gera Saku di perangkat ini? Tidak bisa dibatalkan.')) return;
+    Object.keys(localStorage).filter((k) => k.startsWith('gera_saku')).forEach((k) => localStorage.removeItem(k));
+    window.location.reload();
+  };
+  const title = 'text-sm font-bold';
   return (
     <Modal title="Project GERA — Developer Console" onClose={onClose} z="z-[60]">
       <section className={`${cardCls} space-y-2`}>
-        <H>1. License Key Generator</H>
-        <Input value={licName} onChange={(e) => setLicName(e.target.value)} placeholder="Nama Usaha pembeli" />
-        {licName.trim() && (
+        <h4 className={title}>1. Monthly License Key Generator</h4>
+        <Input value={licUser} onChange={(e) => setLicUser(e.target.value)} placeholder="Username pembeli" />
+        <select className={inputCls} value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Periode">
+          {[-1, 0, 1].map((o) => <option key={o} value={yymm(o)}>Periode {yymm(o)}</option>)}
+        </select>
+        {license && (
           <>
-            <code className="block text-center font-bold">{licenseFor(licName)}</code>
+            <code className="block text-center text-sm font-bold">{license}</code>
             <div className="grid grid-cols-2 gap-2">
-              <Btn variant="ghost" onClick={() => copy(licenseFor(licName))}><Copy size={14} />Salin Kode</Btn>
-              <Btn variant="ghost" onClick={() => copy(`Terima kasih! License Key Juragan Pro untuk ${licName.trim()}: ${licenseFor(licName)}`)}>Salin Pesan WA</Btn>
+              <Btn variant="ghost" onClick={() => copy(license)}><Copy size={14} />Salin Kode</Btn>
+              <Btn variant="ghost" onClick={() => copy(`Terima kasih! License Key Juragan Pro (30 hari) untuk username ${normUser(licUser)}: ${license}`)}>Salin Pesan WA</Btn>
             </div>
           </>
         )}
       </section>
       <section className={`${cardCls} space-y-2`}>
-        <H>2. PIN Reset Code Generator</H>
-        <Input value={rstName} onChange={(e) => setRstName(e.target.value)} placeholder="Nama Usaha user" />
-        {rstName.trim() && <Btn variant="ghost" className="w-full" onClick={() => copy(resetCodeFor(rstName))}><Copy size={14} />{resetCodeFor(rstName)}</Btn>}
+        <h4 className={title}>2. PIN Reset Code Generator</h4>
+        <Input value={rstUser} onChange={(e) => setRstUser(e.target.value)} placeholder="Username user" />
+        {rst && <Btn variant="ghost" className="w-full" onClick={() => copy(rst)}><Copy size={14} />{rst}</Btn>}
       </section>
-      {!data && <p className="text-xs text-[var(--muted)]">Alat 3–5 (selain Hard Reset) aktif setelah masuk ke toko.</p>}
+      {!data && <p className="text-xs text-[var(--muted)]">Alat 3–4 dan Inject aktif setelah masuk ke toko.</p>}
       {data && (
         <>
           <section className={`${cardCls} space-y-2`}>
-            <H>3. QA Mode Switcher ({data.isPro ? 'Pro' : 'Free'})</H>
-            <div className="grid grid-cols-2 gap-2">
-              <Btn variant="ghost" onClick={() => update((d) => ({ ...d, isPro: false }))}>Force Free</Btn>
-              <Btn onClick={() => update((d) => ({ ...d, isPro: true }))}>Force Pro</Btn>
+            <h4 className={title}>3. QA Mode Switcher ({proActive(data) ? 'Pro' : 'Free'})</h4>
+            <div className="grid grid-cols-3 gap-2">
+              <Btn variant="ghost" onClick={() => update((d) => ({ ...d, forcePro: false }))}>Force Free</Btn>
+              <Btn onClick={() => update((d) => ({ ...d, forcePro: true }))}>Force Pro</Btn>
+              <Btn variant="ghost" onClick={() => update(({ forcePro, ...d }) => d)}>Normal</Btn>
             </div>
           </section>
           <section className={`${cardCls} space-y-2`}>
-            <H>4. PIN Owner Inspector</H>
+            <h4 className={title}>4. PIN Owner Inspector</h4>
             <p className="text-sm">PIN aktif: <b>{data.profile.ownerPin}</b></p>
             <Btn variant="ghost" className="w-full" onClick={() => update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000' } }))}>Reset ke 0000</Btn>
           </section>
         </>
       )}
       <section className={`${cardCls} space-y-2`}>
-        <H>5. Stress-Test & Data Injector</H>
+        <h4 className={title}>5. Stress-Test & Data Injector</h4>
         <Btn variant="ghost" className="w-full" disabled={!data} onClick={inject}>Inject 20 Transaksi & Log Void Dummy</Btn>
-        <Btn variant="danger" className="w-full" onClick={() => { if (window.confirm('Hapus SEMUA data Gera Saku di perangkat ini? Tidak bisa dibatalkan.')) { [KEY_USER, KEY_DEMO, KEY_SESSION, KEY_THEME, KEY_USER + '_corrupt', KEY_USER + '_v1'].forEach((k) => localStorage.removeItem(k)); window.location.reload(); } }}>Hard Reset LocalStorage</Btn>
+        <Btn variant="danger" className="w-full" onClick={hardReset}>Hard Reset LocalStorage</Btn>
       </section>
       <section className={`${cardCls} space-y-2`}>
-        <H>6. Storage & Supabase Monitor</H>
-        <p className="text-sm">Supabase: <b>{status}</b></p>
+        <h4 className={title}>6. Storage & Supabase Monitor</h4>
+        <p className="break-words text-sm">Supabase: <b>{status}</b></p>
         <p className="text-sm tabular-nums">localStorage: {kb.toFixed(1)} KB / ±5120 KB ({((kb / 5120) * 100).toFixed(1)}%)</p>
-        <Btn variant="ghost" className="w-full" onClick={() => download('gera-debug.json', JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('gera_saku')).map((k) => [k, localStorage.getItem(k)])), null, 2), 'application/json')}><Download size={14} />Download Raw Debug JSON</Btn>
+        <Btn variant="ghost" className="w-full" onClick={() => download('gera-debug.json', JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('gera_saku') && k !== KEY_SESSION && k !== KEY_ACCOUNTS).map((k) => [k, localStorage.getItem(k)])), null, 2), 'application/json')}><Download size={14} />Download Raw Debug JSON</Btn>
       </section>
     </Modal>
   );
@@ -545,38 +661,44 @@ function SecretTag({ onUnlock }) {
     c.n = now - c.t < 1500 ? c.n + 1 : 1; c.t = now;
     if (c.n >= 7) { c.n = 0; onUnlock(); }
   };
-  return <span onClick={tap} className="select-none text-[10px] font-semibold text-[var(--muted)]">by Project GERA</span>;
+  return <span onClick={tap} className="select-none text-xs font-semibold text-[var(--muted)]">by Project GERA</span>;
 }
 
-/* ───────────────────────── Tab 1: Kasir ───────────────────────── */
-function KasirTab() {
-  const { data, update, toast, askVoid, requirePro, print } = useApp();
+/* ───────────────────────── Layar penuh: Mode Kasir ───────────────────────── */
+const receiptText = (data, t) => `*${data.profile.businessName}*\n${fmtDate(t.date)} · Kasir ${t.cashier}\n${t.items.map((i) => `${i.qty}x ${i.name} ${rp(i.qty * i.price)}`).join('\n')}\nTotal: ${rp(t.total)} (${t.method})\n${proActive(data) ? data.customBranding.receiptGreeting : `Terima kasih sudah belanja!\n_${WATERMARK}_`}`;
+
+function KasirScreen({ onBack, startRecap }) {
+  const { data, update, toast, askVoid, requirePro, print, isPro } = useApp();
+  const [view, setView] = useState('sell');
   const [cat, setCat] = useState('all');
   const [cartOpen, setCartOpen] = useState(false);
   const [pay, setPay] = useState(null);
   const [received, setReceived] = useState('');
   const [receipt, setReceipt] = useState(null);
-  const [closing, setClosing] = useState(false);
-  const [history, setHistory] = useState(false);
+  const [closing, setClosing] = useState(Boolean(startRecap && data.shift && !data.cart.length));
   const [counted, setCounted] = useState('');
   const [form, setForm] = useState({ cashier: '', opening: '' });
   const { shift, cart } = data;
+  const back = <button type="button" onClick={onBack} className="flex min-h-11 items-center gap-1 text-sm font-bold"><ChevronLeft size={18} />Beranda</button>;
 
   if (!shift) {
     const valid = form.cashier.trim() && form.opening !== '' && num(form.opening) >= 0;
     return (
-      <div className="space-y-3">
-        <div className={`${cardCls} space-y-3`}>
-          <h2 className="font-bold">Buka Shift</h2>
-          <Field label="Nama Kasir"><Input value={form.cashier} onChange={(e) => setForm({ ...form, cashier: e.target.value })} /></Field>
-          <Field label="Modal Awal Uang di Laci"><Money value={form.opening} onChange={(v) => setForm({ ...form, opening: v })} /></Field>
-          <Btn className="w-full" disabled={!valid} onClick={() => update((d) => ({ ...d, shift: { id: uid(), cashier: form.cashier.trim(), openingCash: pos(form.opening), openedAt: new Date().toISOString() } }))}><Play size={16} />Mulai Shift</Btn>
-        </div>
-      </div>
+      <>
+        <header className="flex items-center border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">{back}</header>
+        <main className="flex-1 overflow-y-auto p-4">
+          <div className={`${cardCls} space-y-3`}>
+            <h2 className="font-bold">Buka Shift</h2>
+            <Field label="Nama Kasir"><Input value={form.cashier} onChange={(e) => setForm({ ...form, cashier: e.target.value })} /></Field>
+            <Field label="Modal Awal Laci"><Money value={form.opening} onChange={(v) => setForm({ ...form, opening: v })} /></Field>
+            <Btn className="w-full" disabled={!valid} onClick={() => update((d) => ({ ...d, shift: { id: uid(), cashier: form.cashier.trim(), openingCash: pos(form.opening), openedAt: new Date().toISOString() } }))}><Play size={16} />Mulai Shift</Btn>
+          </div>
+        </main>
+      </>
     );
   }
 
-  const products = data.isPro ? data.products : data.products.slice(0, FREE_PRODUCTS);
+  const products = isPro ? data.products : data.products.slice(0, FREE_PRODUCTS);
   const lockedCount = data.products.length - products.length;
   const shown = products.filter((p) => cat === 'all' || p.categoryId === cat);
   const total = cart.reduce((s, i) => s + i.qty * i.price, 0);
@@ -584,6 +706,8 @@ function KasirTab() {
   const shiftTrx = data.transactions.filter((t) => t.shiftId === shift.id);
   const cashSales = shiftTrx.filter((t) => !t.voided && t.method === 'Tunai').reduce((s, t) => s + t.total, 0);
   const expected = shift.openingCash + cashSales;
+  const by = (m) => shiftTrx.filter((t) => !t.voided && t.method === m).reduce((s, t) => s + t.total, 0);
+  const todays = data.transactions.filter((t) => isToday(t.date) || t.shiftId === shift.id);
   const diff = pos(counted) - expected;
 
   const add = (p) => update((d) => {
@@ -613,22 +737,29 @@ function KasirTab() {
     setPay(null); setCartOpen(false); setReceived(''); setReceipt(trx);
   };
   const closeShift = () => {
-    const rekap = `REKAP SHIFT ${data.profile.businessName}\nKasir: ${shift.cashier}\nBuka: ${fmtDate(shift.openedAt)}\nTutup: ${fmtDate(Date.now())}\nTransaksi: ${shiftTrx.filter((t) => !t.voided).length} (void ${shiftTrx.filter((t) => t.voided).length})\nModal Awal: ${rp(shift.openingCash)}\nPenjualan Tunai: ${rp(cashSales)}\nEkspektasi Laci: ${rp(expected)}\nUang Fisik: ${rp(pos(counted))}\nSelisih: ${rp(diff)}`;
-    openWa(data.profile.whatsapp, rekap);
-    update((d) => ({ ...d, shift: null, shiftHistory: [{ ...shift, closedAt: new Date().toISOString(), cashSales, expected, counted: pos(counted), diff }, ...d.shiftHistory] }));
-    toast('Shift ditutup');
+    // Rekap WA hanya angka omzet; modal & selisih cukup tercatat di aplikasi
+    openWa(data.profile.whatsapp, `REKAP SHIFT ${data.profile.businessName}\nKasir: ${shift.cashier}\n${fmtDate(shift.openedAt)} - ${fmtDate(Date.now())}\nTransaksi: ${shiftTrx.filter((t) => !t.voided).length}\nOmzet Tunai: ${rp(cashSales)}\nOmzet QRIS: ${rp(by('QRIS'))}\nOmzet Transfer: ${rp(by('Transfer'))}\nTotal Omzet: ${rp(cashSales + by('QRIS') + by('Transfer'))}`);
+    update((d) => ({
+      ...d, shift: null,
+      shiftHistory: [{ ...shift, closedAt: new Date().toISOString(), cashSales, expected, counted: pos(counted), diff }, ...d.shiftHistory],
+      logs: [{ id: uid(), date: new Date().toISOString(), cashier: shift.cashier, action: 'Tutup shift', item: `Uang fisik ${rp(pos(counted))}`, amount: Math.abs(diff), reason: diff === 0 ? 'Kas pas' : `Selisih ${diff > 0 ? 'lebih' : 'kurang'} ${rp(Math.abs(diff))}` }, ...d.logs],
+    }));
+    setClosing(false); toast('Shift ditutup'); onBack();
   };
 
   return (
     <>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <p className="truncate text-xs text-[var(--muted)]">Kasir: <b className="text-[var(--text)]">{shift.cashier}</b> · Modal {rp(shift.openingCash)}</p>
-        <div className="flex gap-1">
-          <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => setHistory(true)}>Riwayat</Btn>
-          <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}>Tutup Shift</Btn>
-        </div>
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">
+        {back}
+        <Btn variant="ghost" className="!text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}><MessageCircle size={14} />Kirim Rekapan Shift</Btn>
+      </header>
+      <div className="flex gap-1 p-3 pb-0">
+        {[['sell', 'Jualan'], ['history', 'Riwayat Hari Ini']].map(([v, l]) => (
+          <button type="button" key={v} onClick={() => setView(v)} className={`min-h-10 flex-1 rounded-full text-sm font-bold ${view === v ? 'bg-[var(--accent)] text-[var(--on-accent)]' : 'border border-[var(--line)] bg-[var(--card)] text-[var(--muted)]'}`}>{l}</button>
+        ))}
       </div>
-
+      <main className="flex-1 overflow-y-auto p-3">
+      {view === 'sell' ? (
       <div className="flex gap-2 pb-20">
         <aside className="w-24 shrink-0 space-y-1.5">
           {[{ id: 'all', name: 'Semua' }, ...data.categories].map((c) => (
@@ -636,11 +767,11 @@ function KasirTab() {
           ))}
         </aside>
         <div className="min-w-0 flex-1">
-          {shown.length === 0 ? <Empty icon={Coffee} title="Belum ada menu" hint="Tambahkan kategori & menu di tab HPP." /> : (
+          {shown.length === 0 ? <Empty icon={Coffee} title="Belum ada menu" hint="Owner menambah menu di tab HPP." /> : (
             <div className="grid grid-cols-2 gap-2">
               {shown.map((p) => (
                 <button type="button" key={p.id} onClick={() => add(p)} className={`${cardCls} text-left active:scale-95`}>
-                  {data.isPro && p.image ? <img src={p.image} alt="" className="mb-1.5 aspect-square w-full rounded-xl object-cover" /> : <div className="mb-1.5 flex aspect-[2/1] items-center justify-center rounded-xl bg-[var(--bg)]"><Coffee size={20} className="text-[var(--muted)]" /></div>}
+                  {isPro && p.image ? <img src={p.image} alt="" className="mb-1.5 aspect-square w-full rounded-xl object-cover" /> : <div className="mb-1.5 flex aspect-[2/1] items-center justify-center rounded-xl bg-[var(--bg)]"><Coffee size={20} className="text-[var(--muted)]" /></div>}
                   <p className="text-xs font-semibold leading-tight">{p.name}</p>
                   <p className="text-sm font-bold tabular-nums">{rp(p.price)}</p>
                 </button>
@@ -650,10 +781,28 @@ function KasirTab() {
           {lockedCount > 0 && <button type="button" onClick={() => requirePro(() => {})} className="mt-2 w-full text-xs">{lockedCount} menu terkunci <ProBadge /></button>}
         </div>
       </div>
+      ) : (
+        <div className="space-y-2">
+          {todays.length === 0 && <Empty icon={FileText} title="Belum ada transaksi" hint="Transaksi hari ini tampil di sini." />}
+          {todays.map((t) => (
+            <div key={t.id} className={`${cardCls} space-y-2 text-xs`}>
+              <div className="flex justify-between gap-2"><b>{fmtDate(t.date)} · {t.method}</b><b className="tabular-nums">{rp(t.total)}</b></div>
+              <p className="text-[var(--muted)]">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
+              {t.voided ? <p className="text-red-500">VOID: {t.voidReason}</p> : (
+                <div className="grid grid-cols-2 gap-2">
+                  <Btn variant="ghost" className="!text-xs" onClick={() => openWa('', receiptText(data, t))}><MessageCircle size={14} />Kirim Ulang Struk</Btn>
+                  <Btn variant="danger" className="!text-xs" onClick={() => voidTrx(t)}>Void Transaksi</Btn>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      </main>
 
-      {count > 0 && (
-        <div className="absolute inset-x-3 bottom-20 z-10">
-          <Btn className="w-full !justify-between !py-3 shadow-xl" onClick={() => setCartOpen(true)}><span className="flex items-center gap-2"><ShoppingCart size={18} />{count} item</span><span className="tabular-nums">{rp(total)}</span></Btn>
+      {view === 'sell' && count > 0 && (
+        <div className="absolute inset-x-3 bottom-3 z-10">
+          <Btn className="w-full !justify-between !py-3.5 shadow-xl" onClick={() => setCartOpen(true)}><span className="flex items-center gap-2"><ShoppingCart size={18} />{count} item</span><span className="tabular-nums">{rp(total)}</span></Btn>
         </div>
       )}
 
@@ -671,7 +820,7 @@ function KasirTab() {
           <div className="flex justify-between border-t border-[var(--line)] pt-2 text-lg font-bold tabular-nums"><span>Total</span><span>{rp(total)}</span></div>
           <div className="grid grid-cols-3 gap-2">
             <Btn onClick={() => setPay('Tunai')}>Tunai</Btn>
-            <Btn variant="ghost" className="!flex-col" onClick={() => requirePro(() => setPay('QRIS'))}><span className="flex items-center gap-1"><QrCode size={14} />QRIS</span>{!data.isPro && <ProBadge />}</Btn>
+            <Btn variant="ghost" className="!flex-col" onClick={() => requirePro(() => setPay('QRIS'))}><span className="flex items-center gap-1"><QrCode size={14} />QRIS</span>{!isPro && <ProBadge />}</Btn>
             <Btn variant="ghost" onClick={() => setPay('Transfer')}>Transfer</Btn>
           </div>
           <Btn variant="ghost" className="w-full !text-red-500" onClick={resetCart}>Reset Keranjang</Btn>
@@ -687,8 +836,8 @@ function KasirTab() {
               {received !== '' && <p className={`text-center text-sm tabular-nums ${num(received) < total ? 'text-red-500' : ''}`}>{num(received) < total ? `Kurang ${rp(total - num(received))}` : `Kembalian ${rp(num(received) - total)}`}</p>}
             </>
           )}
-          {pay === 'QRIS' && (data.qrisImage ? <img src={data.qrisImage} alt="QRIS Toko" className="mx-auto max-h-80 rounded-2xl bg-white p-2" /> : <Empty icon={QrCode} title="Foto QRIS belum diunggah" hint="Unggah di Pengaturan Owner." />)}
-          {pay === 'Transfer' && <p className={`${cardCls} text-center text-sm`}>{data.profile.bankAccount || 'No. rekening belum diisi (Pengaturan Owner).'}</p>}
+          {pay === 'QRIS' && (data.qrisImage ? <img src={data.qrisImage} alt="QRIS Toko" className="mx-auto max-h-80 rounded-2xl bg-white p-2" /> : <Empty icon={QrCode} title="Foto QRIS belum diunggah" hint="Unggah di tab Profil." />)}
+          {pay === 'Transfer' && <p className={`${cardCls} text-center text-sm`}>{data.profile.bankAccount || 'No. rekening belum diisi (Profil).'}</p>}
           <Btn className="w-full" disabled={(pay === 'Tunai' && received !== '' && num(received) < total) || (pay === 'QRIS' && !data.qrisImage)} onClick={() => checkout(pay)}>Pembayaran Diterima</Btn>
         </Modal>
       )}
@@ -697,50 +846,101 @@ function KasirTab() {
         <Modal title="Transaksi Berhasil" onClose={() => setReceipt(null)}>
           <div className="rounded-2xl bg-white p-3 text-xs text-black"><Receipt data={data} trx={receipt} /></div>
           <Btn className="w-full" onClick={() => print(<Receipt data={data} trx={receipt} />)}><Printer size={16} />Cetak Struk</Btn>
-        </Modal>
-      )}
-
-      {history && (
-        <Modal title="Transaksi Shift Ini" onClose={() => setHistory(false)}>
-          {shiftTrx.length === 0 && <Empty icon={FileText} title="Belum ada transaksi" hint="Transaksi shift ini tampil di sini." />}
-          {shiftTrx.map((t) => (
-            <div key={t.id} className={`${cardCls} flex items-center justify-between gap-2 text-xs`}>
-              <div className="min-w-0">
-                <p className="truncate font-semibold">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
-                <p className="tabular-nums text-[var(--muted)]">{fmtDate(t.date)} · {t.method} · {rp(t.total)}</p>
-                {t.voided && <p className="text-red-500">VOID: {t.voidReason}</p>}
-              </div>
-              {!t.voided && <Btn variant="danger" className="!py-1.5 !text-xs" onClick={() => voidTrx(t)}>Void</Btn>}
-            </div>
-          ))}
+          <Btn variant="ghost" className="w-full" onClick={() => openWa('', receiptText(data, receipt))}><MessageCircle size={16} />Kirim Struk ke WA</Btn>
         </Modal>
       )}
 
       {closing && (
-        <Modal title="Tutup Shift" onClose={() => setClosing(false)}>
+        <Modal title="Rekapan Shift" onClose={() => setClosing(false)}>
           <div className="space-y-1 text-sm tabular-nums">
-            <p className="flex justify-between"><span>Modal Awal</span><b>{rp(shift.openingCash)}</b></p>
-            <p className="flex justify-between"><span>Penjualan Tunai</span><b>{rp(cashSales)}</b></p>
-            <p className="flex justify-between border-t border-[var(--line)] pt-1"><span>Ekspektasi Uang Laci</span><b>{rp(expected)}</b></p>
+            {[['Omzet Tunai', cashSales], ['Omzet QRIS', by('QRIS')], ['Omzet Transfer', by('Transfer')], ['Modal Awal', shift.openingCash]].map(([l, v]) => <p key={l} className="flex justify-between"><span>{l}</span><b>{rp(v)}</b></p>)}
+            <p className="flex justify-between border-t border-[var(--line)] pt-1"><span>Uang seharusnya di laci</span><b>{rp(expected)}</b></p>
           </div>
           <Field label="Uang fisik di laci"><Money value={counted} onChange={setCounted} /></Field>
           {counted !== '' && <p className={`text-center font-bold ${diff === 0 ? 'text-emerald-500' : 'text-red-500'}`}>{diff === 0 ? 'Pas ✓' : `Selisih ${diff > 0 ? 'lebih' : 'kurang'} ${rp(Math.abs(diff))}`}</p>}
-          <Btn className="w-full" disabled={counted === ''} onClick={closeShift}><MessageCircle size={16} />Tutup & Kirim Rekap WA</Btn>
+          <Btn className="w-full" disabled={counted === ''} onClick={closeShift}><MessageCircle size={16} />Kirim ke Owner & Tutup Shift</Btn>
         </Modal>
       )}
     </>
   );
 }
 
-/* ───────────────────────── Tab 2: Kas & Piutang ───────────────────────── */
+/* ───────────────────────── Tab 1: Beranda ───────────────────────── */
+function BerandaTab() {
+  const { data, unlocked, isPro, requirePro, openCashier, goOwner, toast } = useApp();
+  const today = data.transactions.filter((t) => !t.voided && isToday(t.date));
+  const omzet = today.reduce((s, t) => s + t.total, 0);
+  const { profit } = todayStats(data);
+  const bep = bepStats(data);
+  const sold = new Map();
+  today.forEach((t) => t.items.forEach((i) => sold.set(i.name, (sold.get(i.name) || 0) + i.qty)));
+  const top = [...sold].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const steps = [['Buat kategori', data.categories.length > 0], ['Tambah menu & resep HPP', data.products.length > 0], ['Catat transaksi pertama', data.transactions.length > 0]];
+  const isEmpty = !data.transactions.length;
+  const actions = [
+    ['Catat Keluar', ArrowUpCircle, () => goOwner('saku', 'expense')],
+    ['Buat Invoice', FileText, () => goOwner('invoice')],
+    ['Hitung HPP', Calculator, () => goOwner('hpp')],
+    ['Rekap Shift', ClipboardList, () => (data.shift ? openCashier(true) : (toast('Buka shift dulu'), openCashier()))],
+  ];
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-extrabold">Halo, {data.shift ? `Kasir ${data.shift.cashier}` : data.profile.ownerName} 👋</h1>
+        <p className="text-sm text-[var(--muted)]">{data.profile.businessName}</p>
+      </div>
+      <div className={`${cardCls} space-y-3`}>
+        <div><p className="text-xs text-[var(--muted)]">Omzet Hari Ini</p><p className="text-3xl font-extrabold tabular-nums">{rp(omzet)}</p></div>
+        <div className="flex gap-6 text-sm">
+          <div><p className="text-xs text-[var(--muted)]">Transaksi</p><b className="tabular-nums">{today.length}</b></div>
+          {unlocked && <div><p className="text-xs text-[var(--muted)]">Laba Bersih Hari Ini</p><b className="tabular-nums text-emerald-500">{rp(profit)}</b></div>}
+        </div>
+        <Btn className="w-full !py-4 !text-base" onClick={() => openCashier()}><ShoppingCart size={20} />Buka Mode Kasir</Btn>
+      </div>
+      <div className="grid grid-cols-4 gap-2">
+        {actions.map(([l, Icon, run]) => (
+          <button type="button" key={l} onClick={run} className="flex flex-col items-center gap-1.5 text-[11px] font-semibold active:scale-95">
+            <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--line)] bg-[var(--card)] shadow-[0_2px_10px_rgba(0,0,0,0.03)]"><Icon size={22} /></span>{l}
+          </button>
+        ))}
+      </div>
+      {unlocked && isEmpty && (
+        <div className={`${cardCls} space-y-2`}>
+          <h3 className="text-sm font-bold">Checklist Mulai Usaha</h3>
+          {steps.map(([l, done]) => (
+            <button type="button" key={l} onClick={() => (l.startsWith('Catat') ? openCashier() : goOwner('hpp'))} className="flex w-full items-center gap-2 text-left text-sm">
+              <span className={`flex h-5 w-5 items-center justify-center rounded-full border border-[var(--line)] ${done ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{done && <Check size={12} />}</span>{l}
+            </button>
+          ))}
+        </div>
+      )}
+      {unlocked && !isEmpty && (
+        <>
+          <div className={`${cardCls} space-y-2`}>
+            <h3 className="flex items-center gap-2 text-sm font-bold">Progres Target Harian {!isPro && <ProBadge />}</h3>
+            <Progress value={isPro && bep.portions ? bep.sold / bep.portions : 0} onClick={isPro ? undefined : () => requirePro(() => {})} />
+            {isPro && <p className="text-xs tabular-nums text-[var(--muted)]">{bep.portions ? `${bep.sold} dari ${bep.portions} porsi` : 'Isi biaya operasional di HPP → Balik Modal.'}</p>}
+          </div>
+          <div className={`${cardCls} space-y-1`}>
+            <h3 className="text-sm font-bold">Top 3 Menu Hari Ini</h3>
+            {top.length === 0 && <p className="text-xs text-[var(--muted)]">Belum ada penjualan hari ini.</p>}
+            {top.map(([n, q], i) => <p key={n} className="flex justify-between text-sm"><span>{i + 1}. {n}</span><b className="tabular-nums">{q}x</b></p>)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ───────────────────────── Tab 2: Saku ───────────────────────── */
 const PERIODS = { today: 'Hari ini', 7: '7 hari', 30: '30 hari', all: 'Semua' };
 const inPeriod = (date, p) => p === 'all' || (p === 'today' ? isToday(date) : Date.now() - new Date(date) <= Number(p) * 86400000);
 
 function PagedList({ title, items, period, render, emptyHint }) {
-  const { data, requirePro } = useApp();
+  const { requirePro, isPro } = useApp();
   const [size, setSize] = useState(5);
   const [page, setPage] = useState(1);
-  const per = data.isPro ? size : 5;
+  const per = isPro ? size : 5;
   const list = items.filter((x) => inPeriod(x.date, period)).sort((a, b) => b.date.localeCompare(a.date));
   const pages = Math.max(1, Math.ceil(list.length / per));
   const cur = Math.min(page, pages);
@@ -752,7 +952,7 @@ function PagedList({ title, items, period, render, emptyHint }) {
         <h3 className="text-sm font-bold">{title}</h3>
         <div className="flex items-center gap-1 text-xs">
           {[5, 10].map((n) => (
-            <button type="button" key={n} onClick={() => (n === 10 ? requirePro(() => { setSize(10); setPage(1); }) : (setSize(5), setPage(1)))} className={`rounded-lg border border-[var(--line)] px-2 py-1 ${per === n ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{n}{n === 10 && !data.isPro && ' 🔒'}</button>
+            <button type="button" key={n} onClick={() => (n === 10 ? requirePro(() => { setSize(10); setPage(1); }) : (setSize(5), setPage(1)))} className={`rounded-lg border border-[var(--line)] px-2 py-1 ${per === n ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{n}{n === 10 && !isPro && ' 🔒'}</button>
           ))}
         </div>
       </div>
@@ -783,11 +983,12 @@ const todayStats = (data) => {
   return { omzet, profit: omzet - hpp - out };
 };
 
-function KasTab() {
-  const { data, update, requirePro, print, toast } = useApp();
+function SakuTab() {
+  const { data, update, requirePro, print, toast, isPro, intent, setIntent } = useApp();
   const [period, setPeriod] = useState('all');
-  const [modal, setModal] = useState(null);
+  const [modal, setModal] = useState(intent === 'expense' ? 'cash' : null);
   const [f, setF] = useState({ type: 'out', amount: '', note: '', method: 'Tunai', name: '', whatsapp: '' });
+  useEffect(() => { if (intent) setIntent(''); }, [intent]); // eslint-disable-line react-hooks/exhaustive-deps
   const { omzet, profit } = todayStats(data);
   const balance = data.cashflow.reduce((s, c) => s + (c.type === 'in' ? c.amount : -c.amount), 0);
   const unpaid = data.receivables.filter((r) => !r.paid);
@@ -825,15 +1026,15 @@ function KasTab() {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-2">
-        {[['Saldo Bersih', balance], ['Omzet Hari Ini', omzet], ['Laba Riil Hari Ini', profit], ['Total Piutang', debt]].map(([l, v]) => (
+        {[['Saldo Saku Bersih', balance], ['Omzet Hari Ini', omzet], ['Laba Riil Hari Ini', profit], ['Total Piutang', debt]].map(([l, v]) => (
           <div key={l} className={cardCls}><p className="text-xs text-[var(--muted)]">{l}</p><p className="text-lg font-extrabold tabular-nums">{rp(v)}</p></div>
         ))}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <Btn onClick={() => open('cash')}><Plus size={14} />Catat Kas</Btn>
         <Btn variant="ghost" onClick={() => open('debt')}><Plus size={14} />Catat Piutang</Btn>
-        <Btn variant="ghost" onClick={() => requirePro(exportCsv)}><Download size={14} />Excel (.CSV){!data.isPro && <ProBadge />}</Btn>
-        <Btn variant="ghost" onClick={() => requirePro(printReport)}><Printer size={14} />PDF{!data.isPro && <ProBadge />}</Btn>
+        <Btn variant="ghost" onClick={() => requirePro(exportCsv)}><Download size={14} />Excel (.CSV){!isPro && <ProBadge />}</Btn>
+        <Btn variant="ghost" onClick={() => requirePro(printReport)}><Printer size={14} />PDF{!isPro && <ProBadge />}</Btn>
       </div>
 
       <section className="space-y-2">
@@ -843,7 +1044,7 @@ function KasTab() {
           <div key={r.id} className={`${cardCls} space-y-2 text-xs`}>
             <div className="flex justify-between gap-2"><div><p className="font-semibold">{r.name}</p><p className="text-[var(--muted)]">{fmtDate(r.date)} {r.note && `· ${r.note}`}</p></div><b className="tabular-nums">{rp(r.amount)}</b></div>
             <div className="grid grid-cols-3 gap-1">
-              <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => requirePro(() => (r.whatsapp ? openWa(r.whatsapp, `Halo Kak ${r.name}, semoga sehat selalu. Kami dari ${data.profile.businessName} izin mengingatkan tagihan sebesar ${rp(r.amount)}${r.note ? ` (${r.note})` : ''}.${data.profile.bankAccount ? ` Pembayaran bisa ke ${data.profile.bankAccount}.` : ''} Terima kasih banyak 🙏`) : toast('Nomor WA pelanggan kosong')))}>Tagih WA{!data.isPro && ' 🔒'}</Btn>
+              <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => requirePro(() => (r.whatsapp ? openWa(r.whatsapp, `Halo Kak ${r.name}, semoga sehat selalu. Kami dari ${data.profile.businessName} izin mengingatkan tagihan sebesar ${rp(r.amount)}${r.note ? ` (${r.note})` : ''}.${data.profile.bankAccount ? ` Pembayaran bisa ke ${data.profile.bankAccount}.` : ''} Terima kasih banyak 🙏`) : toast('Nomor WA pelanggan kosong')))}>Tagih WA{!isPro && ' 🔒'}</Btn>
               <Btn className="!py-1.5 !text-xs" onClick={() => update((d) => settle(d, r, 'Tunai'))}>Lunas Tunai</Btn>
               <Btn className="!py-1.5 !text-xs" onClick={() => update((d) => settle(d, r, 'Transfer'))}>Lunas Transfer</Btn>
             </div>
@@ -892,7 +1093,7 @@ function KasTab() {
 
 /* ───────────────────────── Tab 3: Invoice ───────────────────────── */
 function InvoiceTab() {
-  const { data, update, toast, print } = useApp();
+  const { data, update, toast, print, isPro } = useApp();
   const blank = { customer: '', whatsapp: '', note: '', paid: false, items: [] };
   const [f, setF] = useState(blank);
   const [manual, setManual] = useState({ name: '', price: '', qty: '1' });
@@ -909,7 +1110,7 @@ function InvoiceTab() {
       cashflow: inv.paid ? [{ id: uid(), date, type: 'in', amount: total, hpp, note: `${inv.number} ${inv.customer}`, method: 'Transfer', source: 'invoice', refId: inv.id }, ...d.cashflow] : d.cashflow,
       receivables: inv.paid ? d.receivables : [{ id: uid(), date, name: inv.customer, whatsapp: inv.whatsapp, amount: total, hpp, note: inv.number, paid: false, invoiceId: inv.id }, ...d.receivables],
     }));
-    setF(blank); toast(inv.paid ? 'Invoice lunas masuk Kas' : 'Invoice masuk Piutang');
+    setF(blank); toast(inv.paid ? 'Invoice lunas masuk Saku' : 'Invoice masuk Piutang');
   };
 
   return (
@@ -919,8 +1120,8 @@ function InvoiceTab() {
         <Input placeholder="Nama pelanggan" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} />
         <Input placeholder="No. WA (opsional)" inputMode="tel" value={f.whatsapp} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} />
         <select className={inputCls} value="" onChange={(e) => { const p = data.products.find((x) => x.id === e.target.value); if (p) addItem({ productId: p.id, name: p.name, price: p.price, hpp: p.hpp, qty: 1 }); }}>
-          <option value="">+ Tambah dari produk HPP…</option>
-          {(data.isPro ? data.products : data.products.slice(0, FREE_PRODUCTS)).map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}
+          <option value="">+ Tambah dari menu HPP…</option>
+          {(isPro ? data.products : data.products.slice(0, FREE_PRODUCTS)).map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}
         </select>
         <div className="flex gap-1">
           <Input placeholder="Item manual" value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} />
@@ -956,43 +1157,92 @@ function InvoiceTab() {
   );
 }
 
-/* ───────────────────────── Tab 4: HPP & Menu ───────────────────────── */
-function HppTab() {
-  const { data, update, toast, requirePro } = useApp();
+/* ───────────────────────── Tab 4: HPP & Balik Modal ───────────────────────── */
+function bepStats(data) {
+  const t = data.target;
+  const priced = data.products.filter((p) => p.price > 0);
+  const profit = priced.length ? priced.reduce((s, p) => s + p.price - p.hpp, 0) / priced.length : 0;
+  const days = Math.min(31, Math.max(1, t.workDays || 1));
+  const portions = profit > 0 && t.fixedCost > 0 ? Math.ceil(t.fixedCost / days / profit) : 0;
+  const monthly = t.planPortions * days * profit - t.fixedCost;
+  const months = t.capital > 0 && monthly > 0 ? Math.ceil((t.capital / monthly) * 10) / 10 : 0;
+  const sold = data.transactions.filter((x) => !x.voided && isToday(x.date)).reduce((s, x) => s + x.items.reduce((a, i) => a + i.qty, 0), 0);
+  return { profit, portions, monthly, months, sold };
+}
+const Progress = ({ value, onClick }) => (
+  <div onClick={onClick} className="h-3 overflow-hidden rounded-full bg-[var(--bg)]"><div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${Math.min(100, value * 100)}%` }} /></div>
+);
+const newIngredient = () => ({ id: uid(), name: '', buyPrice: '', buyQty: '', unit: 'gram', useQty: '' });
+
+function MenuForm({ initial, onClose }) {
+  const { data, update, toast, requirePro, isPro } = useApp();
+  const [form, setForm] = useState(() => ({
+    ...initial,
+    ingredients: initial.ingredients.length ? initial.ingredients : initial.hpp > 0
+      ? [{ ...newIngredient(), name: 'HPP sebelumnya', buyPrice: initial.hpp, buyQty: 1, unit: 'porsi', useQty: 1 }]
+      : [newIngredient()],
+  }));
+  const hpp = hppOf(form.ingredients);
+  const setRow = (id, key, value) => setForm((f) => ({ ...f, ingredients: f.ingredients.map((x) => (x.id === id ? { ...x, [key]: value } : x)) }));
+  const complete = form.ingredients.every((i) => i.name.trim() && num(i.buyQty) > 0 && num(i.useQty) > 0 && i.buyPrice !== '');
+  const save = () => {
+    const p = { id: form.id || uid(), name: form.name.trim(), categoryId: form.categoryId, hpp, price: pos(form.price), image: form.image, ingredients: form.ingredients.map(migrateIngredient) };
+    update((d) => ({ ...d, products: form.id ? d.products.map((x) => (x.id === p.id ? p : x)) : [...d.products, p] }));
+    toast('Menu tersimpan'); onClose();
+  };
+  return (
+    <Modal title={form.id ? 'Edit Menu' : 'Menu Baru'} onClose={onClose}>
+      <Field label="Nama menu"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+      <Field label="Kategori"><select className={inputCls} value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>{data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+      <h4 className="text-sm font-bold">Bahan Baku</h4>
+      {form.ingredients.map((i, n) => (
+        <div key={i.id} className={`${cardCls} space-y-2 !p-3`}>
+          <div className="flex gap-2">
+            <Input placeholder="Nama bahan" aria-label={`Nama bahan ${n + 1}`} value={i.name} onChange={(e) => setRow(i.id, 'name', e.target.value)} />
+            {form.ingredients.length > 1 && <button type="button" aria-label={`Hapus bahan ${n + 1}`} className="text-red-500" onClick={() => setForm({ ...form, ingredients: form.ingredients.filter((x) => x.id !== i.id) })}><Trash2 size={16} /></button>}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <Field label="Harga beli"><Money value={i.buyPrice} onChange={(v) => setRow(i.id, 'buyPrice', v)} /></Field>
+            <Field label="Isi beli"><Money value={i.buyQty} onChange={(v) => setRow(i.id, 'buyQty', v)} /></Field>
+            <Field label="Satuan"><Input value={i.unit} onChange={(e) => setRow(i.id, 'unit', e.target.value)} /></Field>
+          </div>
+          <Field label={`Dipakai per porsi (${i.unit || 'satuan'})`}><Money value={i.useQty} onChange={(v) => setRow(i.id, 'useQty', v)} /></Field>
+          <p className="text-right text-xs tabular-nums text-[var(--muted)]">Biaya {rp(hppOf([i]))}</p>
+        </div>
+      ))}
+      <Btn variant="ghost" className="w-full" onClick={() => setForm({ ...form, ingredients: [...form.ingredients, newIngredient()] })}><Plus size={14} />Tambah Bahan</Btn>
+      <p className="flex justify-between text-sm font-bold tabular-nums"><span>HPP per porsi</span><span>{rp(hpp)}</span></p>
+      <Field label="Harga jual"><Money value={form.price} onChange={(v) => setForm({ ...form, price: v })} /></Field>
+      {num(form.price) > 0 && <p className={`text-xs tabular-nums ${num(form.price) < hpp ? 'text-red-500' : 'text-[var(--muted)]'}`}>Laba per porsi {rp(num(form.price) - hpp)}</p>}
+      {isPro && form.image && <img src={form.image} alt="" className="mx-auto h-24 rounded-xl" />}
+      <FileBtn className="w-full" accept="image/*" locked={!isPro} onLocked={() => requirePro(() => {})} onFile={(f) => readImage(f, 400).then((image) => setForm((x) => ({ ...x, image })), () => toast('File gambar tidak valid'))}><Upload size={14} />Upload Foto Produk</FileBtn>
+      <Btn className="w-full" disabled={!form.name.trim() || !(num(form.price) > 0) || !complete} onClick={save}>Simpan Menu</Btn>
+    </Modal>
+  );
+}
+
+function MenuSegment() {
+  const { data, update, toast, requirePro, isPro } = useApp();
   const [form, setForm] = useState(null);
   const [catForm, setCatForm] = useState(null);
   const [pct, setPct] = useState('10');
   const [onlineId, setOnlineId] = useState('');
   const commission = Math.min(90, Math.max(10, num(pct) || 10));
-  const onlineProduct = data.products.find((p) => p.id === onlineId) || data.products[0];
-  const onlinePrice = onlineProduct ? Math.ceil(onlineProduct.price / (1 - commission / 100) / 500) * 500 : 0;
+  const online = data.products.find((p) => p.id === onlineId) || data.products[0];
+  const onlinePrice = online ? Math.ceil(online.price / (1 - commission / 100) / 500) * 500 : 0;
+  const catFull = !isPro && data.categories.length >= FREE_CATEGORIES;
+  const menuFull = !isPro && data.products.length >= FREE_PRODUCTS;
 
-  const newCategory = () => {
-    if (!data.isPro && data.categories.length >= FREE_CATEGORIES) return requirePro(() => {});
-    setCatForm({ id: '', name: '' });
-  };
   const saveCategory = () => {
     const name = catForm.name.trim();
     if (data.categories.some((c) => c.id !== catForm.id && c.name.toLowerCase() === name.toLowerCase())) return toast('Kategori sudah ada');
     update((d) => ({ ...d, categories: catForm.id ? d.categories.map((c) => (c.id === catForm.id ? { ...c, name } : c)) : [...d.categories, { id: uid(), name }] }));
     setCatForm(null);
   };
-  const newProduct = (categoryId) => {
-    if (!data.isPro && data.products.length >= FREE_PRODUCTS) return requirePro(() => {});
-    setForm({ id: '', name: '', categoryId, hpp: '', price: '', image: '', parts: [] });
-  };
-  const partsTotal = form ? form.parts.reduce((s, p) => s + pos(p.cost), 0) : 0;
-  const hpp = form ? (form.parts.length ? partsTotal : pos(form.hpp)) : 0;
-  const saveProduct = () => {
-    const p = { id: form.id || uid(), name: form.name.trim(), categoryId: form.categoryId, hpp, price: pos(form.price), image: form.image };
-    update((d) => ({ ...d, products: form.id ? d.products.map((x) => (x.id === p.id ? p : x)) : [...d.products, p] }));
-    setForm(null); toast('Menu tersimpan');
-  };
-
   return (
     <div className="space-y-3">
-      <Btn className="w-full" onClick={newCategory}><Plus size={14} />Buat Kategori Baru{!data.isPro && data.categories.length >= FREE_CATEGORIES && <ProBadge />}</Btn>
-      {!data.isPro && <p className="text-center text-xs text-[var(--muted)]">Free: {data.categories.length}/{FREE_CATEGORIES} kategori · {data.products.length}/{FREE_PRODUCTS} menu</p>}
+      <Btn className="w-full" onClick={() => (catFull ? requirePro(() => {}) : setCatForm({ id: '', name: '' }))}><Plus size={14} />Buat Kategori Baru{catFull && <ProBadge />}</Btn>
+      {!isPro && <p className="text-center text-xs text-[var(--muted)]">Free: {data.categories.length}/{FREE_CATEGORIES} kategori · {data.products.length}/{FREE_PRODUCTS} menu</p>}
       {data.categories.length === 0 && <Empty icon={Calculator} title="Belum ada kategori" hint="Buat kategori dulu, lalu isi menu." />}
       {data.categories.map((c) => {
         const items = data.products.filter((p) => p.categoryId === c.id);
@@ -1001,271 +1251,427 @@ function HppTab() {
             <summary className="cursor-pointer font-bold">📁 {c.name} <span className="text-xs font-normal text-[var(--muted)]">({items.length})</span></summary>
             <div className="mt-2 space-y-2">
               {items.map((p) => (
-                <div key={p.id} className="flex items-center gap-2 border-t border-[var(--line)] pt-2 text-xs">
+                <div key={p.id} className="flex items-center gap-3 border-t border-[var(--line)] pt-2 text-xs">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{p.name}</p>
                     <p className="tabular-nums text-[var(--muted)]">HPP {rp(p.hpp)} · Jual {rp(p.price)} · Margin {p.price ? Math.round(((p.price - p.hpp) / p.price) * 100) : 0}%</p>
                   </div>
-                  <button type="button" aria-label="Edit menu" onClick={() => setForm({ ...p, parts: [] })}><Pencil size={15} /></button>
-                  <button type="button" aria-label="Hapus menu" className="text-red-500" onClick={() => window.confirm(`Hapus menu ${p.name}?`) && update((d) => ({ ...d, products: d.products.filter((x) => x.id !== p.id) }))}><Trash2 size={15} /></button>
+                  <button type="button" aria-label={`Edit menu ${p.name}`} onClick={() => setForm(p)}><Pencil size={16} /></button>
+                  <button type="button" aria-label={`Hapus menu ${p.name}`} className="text-red-500" onClick={() => window.confirm(`Hapus menu ${p.name}?`) && update((d) => ({ ...d, products: d.products.filter((x) => x.id !== p.id) }))}><Trash2 size={16} /></button>
                 </div>
               ))}
               <div className="flex gap-1">
-                <Btn variant="ghost" className="flex-1 !py-1.5 !text-xs" onClick={() => newProduct(c.id)}><Plus size={12} />Menu{!data.isPro && data.products.length >= FREE_PRODUCTS && <ProBadge />}</Btn>
-                <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => setCatForm(c)}><Pencil size={12} /></Btn>
-                <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => (items.length ? toast('Pindahkan/hapus menu di kategori ini dulu') : update((d) => ({ ...d, categories: d.categories.filter((x) => x.id !== c.id) })))}><Trash2 size={12} /></Btn>
+                <Btn variant="ghost" className="flex-1 !text-xs" onClick={() => (menuFull ? requirePro(() => {}) : setForm({ id: '', name: '', categoryId: c.id, hpp: 0, price: '', image: '', ingredients: [] }))}><Plus size={12} />Menu{menuFull && <ProBadge />}</Btn>
+                <Btn variant="ghost" aria-label={`Ubah kategori ${c.name}`} onClick={() => setCatForm(c)}><Pencil size={12} /></Btn>
+                <Btn variant="ghost" aria-label={`Hapus kategori ${c.name}`} onClick={() => (items.length ? toast('Pindahkan/hapus menu di kategori ini dulu') : update((d) => ({ ...d, categories: d.categories.filter((x) => x.id !== c.id) })))}><Trash2 size={12} /></Btn>
               </div>
             </div>
           </details>
         );
       })}
-
       <div className={`${cardCls} space-y-2`}>
-        <h3 className="flex items-center gap-2 font-bold">Harga Jual Aplikasi Online {!data.isPro && <ProBadge />}</h3>
-        {!data.isPro ? <Btn variant="ghost" className="w-full" onClick={() => requirePro(() => {})}>Buka Simulasi</Btn> : !onlineProduct ? <p className="text-xs text-[var(--muted)]">Tambahkan menu dulu.</p> : (
+        <h3 className="flex items-center gap-2 text-sm font-bold">Harga Jual Aplikasi Online {!isPro && <ProBadge />}</h3>
+        {!isPro ? <Btn variant="ghost" className="w-full" onClick={() => requirePro(() => {})}>Buka Simulasi</Btn> : !online ? <p className="text-xs text-[var(--muted)]">Tambahkan menu dulu.</p> : (
           <>
-            <select className={inputCls} value={onlineProduct.id} onChange={(e) => setOnlineId(e.target.value)}>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}</select>
+            <select className={inputCls} value={online.id} onChange={(e) => setOnlineId(e.target.value)}>{data.products.map((p) => <option key={p.id} value={p.id}>{p.name} — {rp(p.price)}</option>)}</select>
             <Field label="Komisi aplikasi (%) — minimal 10"><Input type="number" min={10} max={90} value={pct} onChange={(e) => setPct(e.target.value)} onBlur={() => setPct(String(commission))} /></Field>
-            <div className="grid grid-cols-4 gap-1">{[10, 15, 20, 25].map((n) => <Btn key={n} variant={commission === n ? 'primary' : 'ghost'} className="!py-1.5" onClick={() => setPct(String(n))}>{n}%</Btn>)}</div>
+            <div className="grid grid-cols-4 gap-1">{[10, 15, 20, 25].map((n) => <Btn key={n} variant={commission === n ? 'primary' : 'ghost'} onClick={() => setPct(String(n))}>{n}%</Btn>)}</div>
             <p className="text-center text-2xl font-extrabold tabular-nums">{rp(onlinePrice)}</p>
-            <p className="text-center text-xs tabular-nums text-[var(--muted)]">Diterima bersih {rp(onlinePrice * (1 - commission / 100))} · Laba {rp(onlinePrice * (1 - commission / 100) - onlineProduct.hpp)}</p>
+            <p className="text-center text-xs tabular-nums text-[var(--muted)]">Diterima bersih {rp(onlinePrice * (1 - commission / 100))} · Laba {rp(onlinePrice * (1 - commission / 100) - online.hpp)}</p>
           </>
         )}
       </div>
-
       {catForm && (
         <Modal title={catForm.id ? 'Ubah Kategori' : 'Kategori Baru'} onClose={() => setCatForm(null)}>
           <Input autoFocus placeholder="Nama kategori" value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} />
           <Btn className="w-full" disabled={!catForm.name.trim()} onClick={saveCategory}>Simpan</Btn>
         </Modal>
       )}
-      {form && (
-        <Modal title={form.id ? 'Edit Menu' : 'Menu Baru'} onClose={() => setForm(null)}>
-          <Field label="Nama menu"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
-          <Field label="Kategori"><select className={inputCls} value={form.categoryId} onChange={(e) => setForm({ ...form, categoryId: e.target.value })}>{data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
-          {form.parts.map((p, i) => (
-            <div key={i} className="flex gap-1">
-              <Input placeholder="Bahan" value={p.name} onChange={(e) => setForm({ ...form, parts: form.parts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
-              <Money placeholder="Biaya" className="!w-28" value={p.cost} onChange={(v) => setForm({ ...form, parts: form.parts.map((x, j) => (j === i ? { ...x, cost: v } : x)) })} />
-            </div>
+      {form && <MenuForm initial={form} onClose={() => setForm(null)} />}
+    </div>
+  );
+}
+
+function BepSegment() {
+  const { data, update, requirePro, isPro } = useApp();
+  const t = data.target;
+  const set = (k, v) => update((d) => ({ ...d, target: { ...d.target, [k]: pos(v) } }));
+  const s = bepStats(data);
+  return (
+    <div className="space-y-3">
+      <div className={`${cardCls} space-y-2`}>
+        <Field label="Modal awal usaha"><Money value={t.capital || ''} onChange={(v) => set('capital', v)} /></Field>
+        <Field label="Biaya operasional bulanan"><Money value={t.fixedCost || ''} onChange={(v) => set('fixedCost', v)} /></Field>
+        <Field label="Hari buka per bulan"><Money max="31" value={t.workDays || ''} onChange={(v) => set('workDays', v)} /></Field>
+        <Field label="Rencana porsi terjual per hari"><Money value={t.planPortions || ''} onChange={(v) => set('planPortions', v)} /></Field>
+      </div>
+      {s.profit <= 0 ? <Empty icon={Calculator} title="Belum bisa dihitung" hint="Tambahkan menu dengan laba positif di Kalkulator & Menu." /> : (
+        <div className="grid grid-cols-2 gap-2">
+          {[['Rata-rata laba / porsi', rp(s.profit)], ['Target impas / hari', s.portions ? `${s.portions} porsi` : '-'], ['Laba bersih / bulan', t.planPortions ? rp(s.monthly) : '-'], ['Estimasi balik modal', s.months ? `${s.months} bulan` : '-']].map(([l, v]) => (
+            <div key={l} className={cardCls}><p className="text-xs text-[var(--muted)]">{l}</p><p className="font-extrabold tabular-nums">{v}</p></div>
           ))}
-          <button type="button" className="text-xs underline" onClick={() => setForm({ ...form, parts: [...form.parts, { name: '', cost: '' }] })}>+ Hitung HPP dari rincian bahan</button>
-          <Field label="HPP (modal per porsi)"><Money value={form.parts.length ? partsTotal : form.hpp} disabled={form.parts.length > 0} onChange={(v) => setForm({ ...form, hpp: v })} /></Field>
-          <Field label="Harga jual"><Money value={form.price} onChange={(v) => setForm({ ...form, price: v })} /></Field>
-          {num(form.price) > 0 && <p className={`text-xs tabular-nums ${num(form.price) < hpp ? 'text-red-500' : 'text-[var(--muted)]'}`}>Laba per porsi {rp(num(form.price) - hpp)}</p>}
-          {data.isPro && form.image && <img src={form.image} alt="" className="mx-auto h-24 rounded-xl" />}
-          <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={() => requirePro(() => {})} onFile={(f) => readImage(f, 400).then((image) => setForm((x) => ({ ...x, image })), () => toast('File gambar tidak valid'))}><Upload size={14} />Upload Foto Produk</FileBtn>
-          <Btn className="w-full" disabled={!form.name.trim() || !(num(form.price) > 0)} onClick={saveProduct}>Simpan Menu</Btn>
+        </div>
+      )}
+      <div className={`${cardCls} space-y-2`}>
+        <h3 className="flex items-center gap-2 text-sm font-bold">Live Progress Hari Ini {!isPro && <ProBadge />}</h3>
+        <Progress value={isPro && s.portions ? s.sold / s.portions : 0} onClick={isPro ? undefined : () => requirePro(() => {})} />
+        {isPro && <p className="text-xs tabular-nums">{s.sold} dari {s.portions || 0} porsi {s.portions && s.sold >= s.portions ? '· impas tercapai ✓' : ''}</p>}
+      </div>
+    </div>
+  );
+}
+
+function HppTab() {
+  const [seg, setSeg] = useState('menu');
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-1 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-1">
+        {[['menu', 'Kalkulator & Menu'], ['bep', 'Balik Modal (BEP)']].map(([v, l]) => (
+          <button type="button" key={v} onClick={() => setSeg(v)} className={`min-h-10 flex-1 rounded-xl text-xs font-bold ${seg === v ? 'bg-[var(--accent)] text-[var(--on-accent)]' : 'text-[var(--muted)]'}`}>{l}</button>
+        ))}
+      </div>
+      {seg === 'menu' ? <MenuSegment /> : <BepSegment />}
+    </div>
+  );
+}
+
+/* ───────────────────────── Tab 5: Profil ───────────────────────── */
+function ProfilTab() {
+  const { data, update, toast, requirePro, isPro, account, isDemo, lock, logout, wipe, syncProfile, openUpgrade } = useApp();
+  const [p, setP] = useState(data.profile);
+  const [pin, setPin] = useState('');
+  const [wiping, setWiping] = useState(false);
+  const [wipePin, setWipePin] = useState('');
+  const b = data.customBranding;
+  const brand = (patch) => update((d) => ({ ...d, customBranding: { ...d.customBranding, ...patch } }));
+  const upgrade = () => requirePro(() => {});
+  const upload = (file, apply) => readImage(file).then(apply, () => toast('File gambar tidak valid'));
+  const backup = () => download(`cadangan-gera-saku-${dayKey(Date.now())}.json`, JSON.stringify({ app: 'GERA SAKU', username: account, data }, null, 2), 'application/json');
+  const save = () => {
+    if (!p.businessName.trim()) return toast('Nama Usaha wajib diisi');
+    if (pin && !/^\d{4}$/.test(pin)) return toast('PIN harus 4 digit');
+    const profile = { ...p, businessName: isPro ? data.profile.businessName : p.businessName.trim(), ownerPin: pin || data.profile.ownerPin };
+    update((d) => ({ ...d, profile }));
+    syncProfile(profile);
+    setPin(''); toast('Profil tersimpan');
+  };
+  const restore = async (file) => {
+    try {
+      const { next, username } = await readBackup(file);
+      if (!window.confirm(`Timpa data saat ini dengan cadangan "${next.profile.businessName}"?`)) return;
+      // Masa aktif Pro melekat pada akun, bukan pada file cadangan
+      const mine = username === account;
+      const merged = {
+        ...next,
+        proExpiresAt: mine ? later(data.proExpiresAt, next.proExpiresAt) : data.proExpiresAt,
+        usedKeys: [...new Set([...data.usedKeys, ...(mine ? next.usedKeys : [])])],
+        pendingKeys: data.pendingKeys,
+      };
+      if (isPro) merged.profile = { ...next.profile, businessName: data.profile.businessName };
+      update(() => merged); setP(merged.profile); toast('Data toko dipulihkan');
+    } catch { toast('File cadangan tidak valid'); }
+  };
+  return (
+    <div className="space-y-3">
+      <div className={`${cardCls} space-y-3`}>
+        <div className="flex items-center justify-between gap-2">
+          <div><p className="text-sm font-bold">{isDemo ? 'Mode Demo' : `@${account}`}</p>
+            <p className="text-xs text-[var(--muted)]">{isPro ? (data.proExpiresAt && daysLeft(data) ? `Juragan Pro · sisa ${daysLeft(data)} hari (s/d ${fmtDay(data.proExpiresAt)})` : 'Juragan Pro') : 'Paket Free'}</p></div>
+          {isPro && <span className="rounded-full bg-amber-400 px-2 py-1 text-[10px] font-bold text-slate-900">PRO</span>}
+        </div>
+        <Btn className="w-full" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName))}><MessageCircle size={16} />{isPro ? 'Perpanjang' : 'Aktivasi'} via WA</Btn>
+        <Btn variant="ghost" className="w-full" onClick={openUpgrade}>{isPro ? 'Masukkan License Key' : 'Lihat Juragan Pro'}</Btn>
+        <Btn variant="ghost" className="w-full" onClick={lock}><Lock size={16} />Kunci Layar ke Mode Kasir</Btn>
+      </div>
+      <div className={`${cardCls} space-y-3`}>
+        <Field label={isPro ? 'Nama Usaha 🔒' : 'Nama Usaha'}><Input readOnly={isPro} value={p.businessName} onChange={(e) => setP({ ...p, businessName: e.target.value })} /></Field>
+        {isPro && <p className="text-xs text-[var(--muted)]">Terikat Lisensi Pro — hubungi Admin WA untuk ganti nama usaha.</p>}
+        {[['ownerName', 'Nama Pemilik'], ['whatsapp', 'Nomor WhatsApp'], ['bankAccount', 'No. Rekening']].map(([k, l]) => (
+          <Field key={k} label={l}><Input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} /></Field>
+        ))}
+        <Field label="Ubah PIN Owner (kosongkan jika tetap)"><Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></Field>
+        <Btn className="w-full" onClick={save}>Simpan Profil</Btn>
+      </div>
+      <div className={`${cardCls} space-y-2`}>
+        {data.qrisImage && <img src={data.qrisImage} alt="QRIS" className="mx-auto h-28 rounded-xl bg-white p-1" />}
+        <FileBtn className="w-full" accept="image/*" locked={!isPro} onLocked={upgrade} onFile={(f) => upload(f, (v) => update((d) => ({ ...d, qrisImage: v })))}><QrCode size={14} />Upload Foto QRIS</FileBtn>
+        {isPro && b.logo && <img src={b.logo} alt="Logo" className="mx-auto h-16 rounded-xl" />}
+        <FileBtn className="w-full" accept="image/*" locked={!isPro} onLocked={upgrade} onFile={(f) => upload(f, (logo) => brand({ logo }))}><Upload size={14} />Upload Logo Usaha</FileBtn>
+        {isPro ? (
+          <>
+            <Field label="Salam struk"><Input value={b.receiptGreeting} onChange={(e) => brand({ receiptGreeting: e.target.value })} /></Field>
+            <Field label="Catatan invoice"><Input value={b.invoiceNote} onChange={(e) => brand({ invoiceNote: e.target.value })} /></Field>
+            <Field label="Warna tema"><input type="color" value={b.accent} onChange={(e) => brand({ accent: e.target.value })} className="block h-10 w-full" /></Field>
+          </>
+        ) : <Btn variant="ghost" className="w-full" onClick={upgrade}>Salam Struk & Warna Tema <ProBadge /></Btn>}
+      </div>
+      <div className={`${cardCls} space-y-2`}>
+        <Btn variant="ghost" className="w-full" onClick={backup}><Download size={14} />Simpan Cadangan Data</Btn>
+        {!isDemo && <FileBtn className="w-full" accept=".json,application/json" onFile={restore}><Upload size={14} />Pulihkan Data Toko</FileBtn>}
+      </div>
+      <Btn variant="ghost" className="w-full" onClick={logout}><LogOut size={16} />{isDemo ? 'Keluar dari Demo' : 'Keluar Akun'}</Btn>
+      {!isDemo && <Btn variant="danger" className="w-full" onClick={() => { setWipePin(''); setWiping(true); }}><Trash2 size={16} />Hapus Toko & Reset Data Lokal</Btn>}
+      {wiping && (
+        <Modal title="Hapus Toko di Perangkat Ini?" onClose={() => setWiping(false)}>
+          <p className="text-sm text-red-500">Semua menu, transaksi, dan kas di perangkat ini akan hilang permanen. Simpan cadangan dulu. Akun Anda di server tidak dihapus.</p>
+          <Btn variant="ghost" className="w-full" onClick={backup}><Download size={14} />Simpan Cadangan Data</Btn>
+          <Field label="Masukkan ulang PIN Owner"><Input type="password" inputMode="numeric" maxLength={4} value={wipePin} onChange={(e) => setWipePin(e.target.value.replace(/\D/g, ''))} /></Field>
+          <Btn variant="danger" className="w-full" disabled={wipePin !== data.profile.ownerPin} onClick={wipe}>Hapus Permanen</Btn>
         </Modal>
       )}
     </div>
   );
 }
 
-/* ───────────────────────── Tab 5: Target & BEP ───────────────────────── */
-function TargetTab() {
-  const { data, update, requirePro } = useApp();
-  const t = data.target;
-  const set = (k, v) => update((d) => ({ ...d, target: { ...d.target, [k]: v === '' ? 0 : pos(v) } }));
-  const priced = data.products.filter((p) => p.price > 0);
-  const margin = priced.length ? priced.reduce((s, p) => s + (p.price - p.hpp) / p.price, 0) / priced.length : 0;
-  const days = Math.min(31, Math.max(1, t.workDays || 1));
-  const bep = margin > 0 ? t.fixedCost / days / margin : 0;
-  const goal = margin > 0 ? (t.fixedCost + t.targetProfit) / days / margin : 0;
-  const months = t.targetProfit > 0 ? Math.ceil(t.capital / t.targetProfit) : 0;
-  const { omzet } = todayStats(data);
-  const progress = goal > 0 ? Math.min(100, (omzet / goal) * 100) : 0;
-  return (
-    <div className="space-y-3">
-      <div className={`${cardCls} space-y-2`}>
-        <h2 className="font-bold">Target & Balik Modal</h2>
-        <Field label="Biaya tetap per bulan (sewa, gaji, listrik)"><Money value={t.fixedCost || ''} onChange={(v) => set('fixedCost', v)} /></Field>
-        <Field label="Total modal usaha"><Money value={t.capital || ''} onChange={(v) => set('capital', v)} /></Field>
-        <Field label="Target laba bersih per bulan"><Money value={t.targetProfit || ''} onChange={(v) => set('targetProfit', v)} /></Field>
-        <Field label="Hari buka per bulan"><Money max="31" value={t.workDays || ''} onChange={(v) => set('workDays', v)} /></Field>
-      </div>
-      {margin <= 0 ? <Empty icon={Target} title="Belum bisa dihitung" hint="Tambahkan menu dengan HPP & harga jual (margin positif)." /> : (
-        <div className="grid grid-cols-2 gap-2">
-          {[['Margin rata-rata', `${Math.round(margin * 100)}%`], ['BEP omzet / hari', rp(bep)], ['Target omzet / hari', rp(goal)], ['Estimasi balik modal', months ? `${months} bulan` : '-']].map(([l, v]) => (
-            <div key={l} className={cardCls}><p className="text-xs text-[var(--muted)]">{l}</p><p className="font-extrabold tabular-nums">{v}</p></div>
-          ))}
-        </div>
-      )}
-      <div className={`${cardCls} space-y-2`}>
-        <h3 className="flex items-center gap-2 font-bold">Live Progress Hari Ini {!data.isPro && <ProBadge />}</h3>
-        {data.isPro ? (
-          <>
-            <div className="h-4 overflow-hidden rounded-full bg-[var(--bg)]"><div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${progress}%` }} /></div>
-            <p className="text-xs tabular-nums">{rp(omzet)} dari {rp(goal)} ({Math.round(progress)}%) {bep > 0 && omzet >= bep ? '· BEP harian tercapai ✓' : ''}</p>
-          </>
-        ) : <button type="button" onClick={() => requirePro(() => {})} className="h-4 w-full rounded-full bg-[var(--bg)]" aria-label="Buka Live Progress" />}
-      </div>
-    </div>
-  );
-}
+/* ───────────────────────── Gerbang masuk: Login / Daftar / Demo ───────────────────────── */
+const passHash = (u, password) => sha(`${SECRET_SALT}:PW:${u}:${password}`);
+const rememberAccount = async (u, password) => {
+  const all = readJson(KEY_ACCOUNTS, {});
+  all[u] = await passHash(u, password);
+  localStorage.setItem(KEY_ACCOUNTS, JSON.stringify(all));
+};
 
-/* ───────────────────────── Pengaturan Owner ───────────────────────── */
-function SettingsModal({ isDemo, onClose, onExit }) {
-  const { data, update, toast, requirePro } = useApp();
-  const [p, setP] = useState(data.profile);
-  const [pin, setPin] = useState('');
-  const b = data.customBranding;
-  const brand = (patch) => update((d) => ({ ...d, customBranding: { ...d.customBranding, ...patch } }));
-  const lock = () => requirePro(() => {});
-  const upload = (file, apply) => readImage(file).then(apply, () => toast('File gambar tidak valid'));
-  const saveProfile = () => {
-    if (!p.businessName.trim()) return toast('Nama Usaha wajib diisi');
-    if (pin && !/^\d{4}$/.test(pin)) return toast('PIN harus 4 digit');
-    update((d) => ({ ...d, profile: { ...p, businessName: p.businessName.trim(), ownerPin: pin || d.profile.ownerPin } }));
-    setPin(''); toast('Profil tersimpan');
-  };
-  const restore = async (file) => {
+function Gate({ onDemo, onEnter, onSecret }) {
+  const [tab, setTab] = useState('login');
+  const [f, setF] = useState({ username: '', password: '', businessName: '', ownerName: '', whatsapp: '', ownerPin: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); setError(''); };
+  const u = normUser(f.username);
+
+  const login = async () => {
+    const key = dataKey(u);
+    const local = async () => {
+      if (readJson(KEY_ACCOUNTS, {})[u] !== (await passHash(u, f.password))) throw new Error(SB_READY ? 'Tidak ada koneksi internet. Masuk offline hanya untuk akun yang pernah masuk di HP ini.' : 'Username atau password salah');
+      onEnter({ username: u }, loadData(key) || defaultData());
+    };
+    if (!SB_READY) return local();
+    let session, row = null;
     try {
-      const next = await readBackup(file);
-      if (!window.confirm(`Timpa data saat ini dengan backup "${next.profile.businessName}"?`)) return;
-      update(() => next); setP(next.profile); toast('Backup dipulihkan');
-    } catch { toast('File backup tidak valid'); }
+      session = await authSignIn(u, f.password);
+      row = await fetchRow(session).catch(() => null);
+    } catch (e) {
+      if (e instanceof TypeError) return local(); // fetch gagal = offline
+      throw e;
+    }
+    await rememberAccount(u, f.password);
+    const stored = loadData(key);
+    const data = stored || defaultData();
+    if (row) {
+      if (!stored) data.profile = { ...data.profile, businessName: row.business_name, ownerName: row.owner_name, whatsapp: row.whatsapp };
+      if (row.is_pro) data.proExpiresAt = later(data.proExpiresAt, row.pro_expires_at || '');
+    } else if (!stored) data.profile = { ...data.profile, businessName: 'Usaha Saya', ownerName: u };
+    onEnter(session, data, { needPin: !stored });
   };
-  return (
-    <Modal title="Pengaturan Owner" onClose={onClose}>
-      {[['businessName', 'Nama Usaha'], ['ownerName', 'Nama Pemilik'], ['whatsapp', 'Nomor WhatsApp'], ['bankAccount', 'No. Rekening']].map(([k, l]) => (
-        <Field key={k} label={l}><Input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} /></Field>
-      ))}
-      <Field label="PIN Owner baru (kosongkan jika tetap)"><Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></Field>
-      {data.isPro && p.businessName.trim() !== data.profile.businessName && <p className="text-xs text-amber-500">License Key & Kode Reset terikat Nama Usaha.</p>}
-      <Btn className="w-full" onClick={saveProfile}>Simpan Profil</Btn>
 
-      <div className="space-y-2 border-t border-[var(--line)] pt-3">
-        {data.qrisImage && <img src={data.qrisImage} alt="QRIS" className="mx-auto h-28 rounded-xl bg-white p-1" />}
-        <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={lock} onFile={(f) => upload(f, (v) => update((d) => ({ ...d, qrisImage: v })))}><QrCode size={14} />Upload Foto QRIS</FileBtn>
-        {data.isPro && b.logo && <img src={b.logo} alt="Logo" className="mx-auto h-16 rounded-xl" />}
-        <FileBtn className="w-full" accept="image/*" locked={!data.isPro} onLocked={lock} onFile={(f) => upload(f, (logo) => brand({ logo }))}><Upload size={14} />Upload Logo Usaha</FileBtn>
-        {data.isPro ? (
-          <>
-            <Field label="Teks salam struk"><Input value={b.receiptGreeting} onChange={(e) => brand({ receiptGreeting: e.target.value })} /></Field>
-            <Field label="Catatan invoice"><Input value={b.invoiceNote} onChange={(e) => brand({ invoiceNote: e.target.value })} /></Field>
-            <Field label="Warna tema"><input type="color" value={b.accent} onChange={(e) => brand({ accent: e.target.value })} className="block h-10 w-full" /></Field>
-          </>
-        ) : <Btn variant="ghost" className="w-full" onClick={lock}><Pencil size={14} />Salam Struk, Catatan & Warna Tema <ProBadge /></Btn>}
-      </div>
-
-      <div className="grid grid-cols-2 gap-2 border-t border-[var(--line)] pt-3">
-        <Btn variant="ghost" onClick={() => download(`gera-saku-backup-${dayKey(Date.now())}.json`, JSON.stringify(data, null, 2), 'application/json')}><Download size={14} />Export Backup</Btn>
-        {/* di demo, restore akan hilang saat keluar demo */}
-        <FileBtn accept=".json,application/json" onFile={isDemo ? () => toast('Keluar dari demo dulu, lalu pulihkan di halaman depan') : restore}><Upload size={14} />Import Restore</FileBtn>
-      </div>
-      {!data.isPro && <Btn className="w-full" onClick={lock}>Upgrade Juragan Pro</Btn>}
-      <Btn variant="ghost" className="w-full" onClick={onExit}>Keluar ke Halaman Depan</Btn>
-    </Modal>
-  );
-}
-
-/* ───────────────────────── Gerbang masuk ───────────────────────── */
-function Welcome({ existing, onDemo, onContinue, onCreate, onRestore, onSecret, toast }) {
-  const [form, setForm] = useState(null);
-  const valid = form && form.businessName.trim() && form.ownerName.trim() && waNumber(form.whatsapp).length >= 10 && /^\d{4}$/.test(form.ownerPin);
-  const confirmOverwrite = (name) => !existing || window.confirm(`Data toko "${existing.profile.businessName}" di perangkat ini akan DITIMPA oleh "${name}". Sudah backup? Lanjutkan?`);
-  const restore = async (file) => {
-    try { const d = await readBackup(file); if (confirmOverwrite(d.profile.businessName)) onRestore(d); }
-    catch { toast('File backup tidak valid'); }
+  const register = async () => {
+    const profile = { businessName: f.businessName.trim(), ownerName: f.ownerName.trim(), whatsapp: f.whatsapp.trim(), bankAccount: '', ownerPin: f.ownerPin };
+    if (!/^[a-z0-9._@-]{3,60}$/.test(u)) throw new Error('Username 3–60 karakter: huruf, angka, titik, strip');
+    if (f.password.length < 6) throw new Error('Password minimal 6 karakter');
+    if (!profile.businessName || !profile.ownerName) throw new Error('Nama Usaha dan Nama Pemilik wajib diisi');
+    if (waNumber(profile.whatsapp).length < 10 || profile.whatsapp.length > 20) throw new Error('Nomor WhatsApp tidak valid');
+    if (!/^\d{4}$/.test(profile.ownerPin)) throw new Error('PIN Owner harus 4 digit');
+    let session = { username: u };
+    if (SB_READY) {
+      session = await authSignUp(u, f.password).catch((e) => { throw e instanceof TypeError ? new Error('Daftar akun butuh koneksi internet') : e; });
+      await insertRow(session, profile).catch(() => false); // diulang otomatis saat aplikasi dibuka
+    } else if (readJson(KEY_ACCOUNTS, {})[u]) throw new Error(NAME_TAKEN);
+    await rememberAccount(u, f.password);
+    onEnter(session, { ...defaultData(), profile });
   };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setError('');
+    try { await (tab === 'login' ? login() : register()); }
+    catch (err) { setError(err.message); }
+    setBusy(false);
+  };
+
   return (
-    <div className="flex-1 overflow-y-auto p-5">
-      <div className="mb-6 mt-6 text-center">
+    <div className="flex-1 overflow-y-auto p-6">
+      <div className="mb-6 mt-4 text-center">
         <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--on-accent)]"><Store size={30} /></div>
         <h1 className="text-3xl font-extrabold">Gera Saku</h1>
-        <SecretTag onUnlock={onSecret} />
-        <p className="mt-2 text-sm text-[var(--muted)]">Kasir, kas, invoice, HPP & target dalam satu saku.</p>
+        <p className="text-sm text-[var(--muted)]">Kasir, keuangan & HPP dalam satu saku.</p>
       </div>
-      {!form ? (
-        <div className="space-y-3">
-          {existing && <Btn className="w-full !py-4" onClick={onContinue}>Lanjutkan {existing.profile.businessName}</Btn>}
-          <Btn variant="ghost" className="w-full !py-4" onClick={onDemo}><Play size={16} />Coba Mode Demo</Btn>
-          <Btn className="w-full !py-4" onClick={() => setForm({ businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '', qrisImage: '' })}><Store size={16} />Mulai Usaha Baru — Gratis</Btn>
-          <FileBtn className="w-full !py-4" accept=".json,application/json" onFile={restore}><Upload size={16} />Pindah HP / Pulihkan Backup .JSON</FileBtn>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {[['businessName', 'Nama Usaha', 'text'], ['ownerName', 'Nama Pemilik', 'text'], ['whatsapp', 'Nomor WhatsApp Aktif', 'tel'], ['bankAccount', 'No. Rekening', 'text']].map(([k, l, m]) => (
-            <Field key={k} label={l}><Input inputMode={m} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></Field>
-          ))}
-          <Field label="PIN Owner 4 Digit"><Input type="password" inputMode="numeric" maxLength={4} value={form.ownerPin} onChange={(e) => setForm({ ...form, ownerPin: e.target.value.replace(/\D/g, '') })} /></Field>
-          <FileBtn className="w-full" accept="image/*" onFile={(f) => readImage(f).then((qrisImage) => setForm((x) => ({ ...x, qrisImage })), () => toast('File gambar tidak valid'))}><QrCode size={14} />{form.qrisImage ? 'QRIS terpilih ✓' : 'Upload Foto QRIS Toko (opsional)'}</FileBtn>
-          <p className="text-[11px] text-[var(--muted)]">Nama usaha, nama pemilik & WhatsApp dikirim ke Project GERA untuk pendaftaran. Data kasir tetap di perangkat ini. QRIS di kasir aktif pada Juragan Pro.</p>
-          <Btn className="w-full" disabled={!valid} onClick={() => {
-            if (!confirmOverwrite(form.businessName.trim())) return;
-            const { qrisImage, ...profile } = form;
-            onCreate({ ...defaultData(), profile: { ...profile, businessName: profile.businessName.trim(), ownerName: profile.ownerName.trim() }, qrisImage, pendingSync: true });
-          }}>Buat Toko</Btn>
-          <Btn variant="ghost" className="w-full" onClick={() => setForm(null)}>Kembali</Btn>
-        </div>
-      )}
+      <div className="mb-4 flex gap-1 rounded-2xl border border-[var(--line)] bg-[var(--card)] p-1">
+        {[['login', 'Masuk Akun'], ['register', 'Daftar Usaha Baru']].map(([v, l]) => (
+          <button type="button" key={v} onClick={() => { setTab(v); setError(''); }} className={`min-h-10 flex-1 rounded-xl text-sm font-bold ${tab === v ? 'bg-[var(--accent)] text-[var(--on-accent)]' : 'text-[var(--muted)]'}`}>{l}</button>
+        ))}
+      </div>
+      <form onSubmit={submit} className="space-y-3">
+        <Field label="Username"><Input autoCapitalize="none" autoComplete="username" value={f.username} onChange={(e) => { setF((x) => ({ ...x, username: e.target.value.toLowerCase().replace(/\s+/g, '') })); setError(''); }} /></Field>
+        <Field label="Password"><Input type="password" autoComplete={tab === 'login' ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} /></Field>
+        {tab === 'register' && (
+          <>
+            <Field label="Nama Usaha"><Input value={f.businessName} onChange={set('businessName')} /></Field>
+            <Field label="Nama Pemilik"><Input value={f.ownerName} onChange={set('ownerName')} /></Field>
+            <Field label="Nomor WhatsApp"><Input inputMode="tel" value={f.whatsapp} onChange={set('whatsapp')} /></Field>
+            <Field label="PIN Owner 4 Digit"><Input type="password" inputMode="numeric" maxLength={4} value={f.ownerPin} onChange={(e) => setF((x) => ({ ...x, ownerPin: e.target.value.replace(/\D/g, '') }))} /></Field>
+          </>
+        )}
+        {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+        <button type="submit" disabled={busy || !u || !f.password} className="w-full rounded-xl bg-[var(--accent)] py-3.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">{busy ? 'Memproses…' : tab === 'login' ? 'Masuk' : 'Daftar'}</button>
+      </form>
+      <div className="mt-6 border-t border-[var(--line)] pt-4">
+        <Btn variant="ghost" className="w-full" onClick={onDemo}><Play size={16} />Coba Mode Demo</Btn>
+      </div>
+      <p className="mt-4 text-center"><SecretTag onUnlock={onSecret} /></p>
     </div>
+  );
+}
+
+/* Setelah masuk di perangkat baru: pindahkan data lama, atau buat PIN Owner */
+function SetupModal({ legacy, needPin, onImport, onSkipImport, onPin }) {
+  const [pin, setPin] = useState('');
+  const [error, setError] = useState('');
+  const input = <Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => { setPin(e.target.value.replace(/\D/g, '')); setError(''); }} aria-label="PIN 4 digit" className="text-center text-xl tracking-[0.5em]" />;
+  if (legacy) {
+    return (
+      <Modal title="Data toko lama ditemukan" onClose={onSkipImport} z="z-50">
+        <p className="text-sm">Pindahkan data <b>{legacy.profile.businessName}</b> ke akun ini? Masukkan PIN Owner toko tersebut.</p>
+        {input}
+        {error && <p className="text-sm text-red-500">{error}</p>}
+        <Btn className="w-full" disabled={pin.length !== 4} onClick={() => (pin === legacy.profile.ownerPin ? onImport() : setError('PIN salah'))}>Pindahkan Data</Btn>
+        <Btn variant="ghost" className="w-full" onClick={onSkipImport}>Lewati</Btn>
+      </Modal>
+    );
+  }
+  if (!needPin) return null;
+  return (
+    <Modal title="Buat PIN Owner perangkat ini" onClose={() => {}} z="z-50">
+      {input}
+      <Btn className="w-full" disabled={pin.length !== 4} onClick={() => onPin(pin)}>Simpan PIN</Btn>
+    </Modal>
   );
 }
 
 /* ───────────────────────── Root ───────────────────────── */
 const TABS = [
-  { id: 'kasir', label: 'Kasir', icon: ShoppingCart, View: KasirTab },
-  { id: 'kas', label: 'Kas', icon: Wallet, View: KasTab },
+  { id: 'beranda', label: 'Beranda', icon: Home, View: BerandaTab },
+  { id: 'saku', label: 'Saku', icon: Wallet, View: SakuTab },
   { id: 'invoice', label: 'Invoice', icon: FileText, View: InvoiceTab },
   { id: 'hpp', label: 'HPP', icon: Calculator, View: HppTab },
-  { id: 'target', label: 'Target', icon: Target, View: TargetTab },
+  { id: 'profil', label: 'Profil', icon: User, View: ProfilTab },
 ];
 
+function boot() {
+  const s = readJson(KEY_SESSION, null);
+  if (s?.demo) return { auth: s, data: loadData(KEY_DEMO) || demoData() };
+  const data = s?.username ? loadData(dataKey(s.username)) : null;
+  return data ? { auth: s, data } : { auth: null, data: null };
+}
+const legacyFor = (username) => (localStorage.getItem(`${KEY_LEGACY}_claimed`) || localStorage.getItem(dataKey(username)) ? null : loadData(KEY_LEGACY));
+
 function GeraSaku() {
-  const [session, setSession] = useState(() => {
-    const mode = localStorage.getItem(KEY_SESSION);
-    const data = mode === 'user' ? loadData(KEY_USER) : mode === 'demo' ? loadData(KEY_DEMO) : null;
-    return data ? { mode, data } : { mode: null, data: null };
-  });
+  const [state, setState] = useState(boot);
   const [theme, setTheme] = useState(() => localStorage.getItem(KEY_THEME) || 'light');
-  const [unlocked, setUnlocked] = useState(() => session.mode === 'demo');
-  const [tab, setTab] = useState('kasir');
+  const [unlocked, setUnlocked] = useState(() => Boolean(state.auth?.demo));
+  const [tab, setTab] = useState('beranda');
+  const [cashier, setCashier] = useState(null);
+  const [intent, setIntent] = useState('');
+  const [setup, setSetup] = useState({ legacy: null, needPin: false });
   const [pinThen, setPinThen] = useState(null);
   const [upgrade, setUpgrade] = useState(false);
   const [voidReq, setVoidReq] = useState(null);
-  const [settings, setSettings] = useState(false);
+  const [help, setHelp] = useState(false);
   const [dev, setDev] = useState(false);
-  const [rename, setRename] = useState(null);
   const [toastMsg, setToast] = useState('');
   const [printJob, setPrintJob] = useState(null);
-  const { mode, data } = session;
+  const [, setTick] = useState(0);
+  const { auth, data } = state;
+  const isDemo = Boolean(auth?.demo);
+  const account = isDemo ? 'demo' : auth?.username || '';
+  const isPro = data ? proActive(data) : false;
 
   const toast = (m) => setToast(m);
-  const update = (fn) => setSession((s) => (s.data ? { ...s, data: fn(s.data) } : s));
+  const update = (fn) => setState((s) => (s.data ? { ...s, data: fn(s.data) } : s));
 
-  useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(''), 2800); return () => clearTimeout(t); }, [toastMsg]);
+  useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(''), 3000); return () => clearTimeout(t); }, [toastMsg]);
   useEffect(() => { localStorage.setItem(KEY_THEME, theme); }, [theme]);
   useEffect(() => {
-    if (!mode || !data) return;
-    try { localStorage.setItem(mode === 'user' ? KEY_USER : KEY_DEMO, JSON.stringify(data)); localStorage.setItem(KEY_SESSION, mode); }
-    catch { toast('Penyimpanan penuh! Export backup lalu hapus foto.'); }
-  }, [mode, data]);
+    if (!auth || !data) return;
+    try {
+      localStorage.setItem(isDemo ? KEY_DEMO : dataKey(auth.username), JSON.stringify(data));
+      localStorage.setItem(KEY_SESSION, JSON.stringify(auth));
+    } catch { toast('Penyimpanan penuh! Simpan cadangan lalu hapus foto.'); }
+  }, [auth, data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (printJob) { const t = setTimeout(() => window.print(), 250); return () => clearTimeout(t); } }, [printJob]);
+  // Cek kedaluwarsa Pro secara berkala saat aplikasi dibiarkan terbuka
+  useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 60000); return () => clearInterval(t); }, []);
 
-  /* Sync Supabase di background: kirim pendaftaran tertunda + cek status Pro */
-  const profileKey = mode === 'user' ? `${data.profile.businessName}|${data.profile.whatsapp}` : '';
+  /* Sinkron latar belakang: baris profil, kode tertunda, status Pro */
+  const syncKey = SB_READY && auth?.token ? auth.username : '';
   useEffect(() => {
-    if (!profileKey) return;
+    if (!syncKey) return;
     let alive = true;
     const run = async () => {
-      if (data.pendingSync && (await sbRegister(data.profile)) && alive) update((d) => ({ ...d, pendingSync: false }));
-      if (!data.isPro && (await sbCheckPro(data.profile)) && alive) { update((d) => ({ ...d, isPro: true })); toast('Juragan Pro aktif 🎉'); }
+      try {
+        const session = await freshSession(auth);
+        if (session !== auth && alive) setState((s) => ({ ...s, auth: session }));
+        for (const key of data.pendingKeys) {
+          await serverActivate(session, key);
+          if (alive) update((d) => ({ ...d, pendingKeys: d.pendingKeys.filter((k) => k !== key) }));
+        }
+        let row = await fetchRow(session);
+        if (!row) { await insertRow(session, data.profile); row = await fetchRow(session); }
+        if (alive && row?.is_pro && row.pro_expires_at) update((d) => ({ ...d, proExpiresAt: later(d.proExpiresAt, row.pro_expires_at) }));
+      } catch { /* offline: pakai data perangkat */ }
     };
     run();
     window.addEventListener('online', run);
     return () => { alive = false; window.removeEventListener('online', run); };
-  }, [profileKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [syncKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const enter = (nextMode, nextData) => {
-    setSession({ mode: nextMode, data: nextData });
-    setUnlocked(nextMode === 'demo'); setTab('kasir'); setSettings(false);
+  /* Mengembalikan pesan error, atau '' jika berhasil */
+  const activate = async (input) => {
+    if (isDemo) return 'Daftar akun dulu untuk mengaktifkan Pro';
+    const key = await checkLicense(account, input);
+    if (!key) return 'License Key tidak valid untuk username ini atau periodenya sudah lewat';
+    if (data.usedKeys.includes(key)) return 'License Key ini sudah dipakai';
+    let expires = addDays(data.proExpiresAt), pending = false;
+    if (SB_READY) {
+      try {
+        const session = await freshSession(auth);
+        const server = await serverActivate(session, key);
+        if (!server) return 'License Key ditolak server (sudah dipakai)';
+        expires = later(server, data.proExpiresAt);
+      } catch { pending = true; }
+    }
+    update(({ forcePro, ...d }) => ({ ...d, proExpiresAt: expires, usedKeys: [...d.usedKeys, key], pendingKeys: pending ? [...d.pendingKeys, key] : d.pendingKeys }));
+    toast(`Juragan Pro aktif sampai ${fmtDay(expires)} 🎉`);
+    return '';
   };
-  const exit = () => { localStorage.removeItem(KEY_SESSION); setSession({ mode: null, data: null }); setSettings(false); };
+  const syncProfile = async (profile) => {
+    if (!syncKey) return;
+    try { await updateRow(await freshSession(auth), profile); } catch { /* dicoba lagi saat simpan berikutnya */ }
+  };
+
+  const reset = () => { setCashier(null); setTab('beranda'); setPinThen(null); setUpgrade(false); setVoidReq(null); setHelp(false); setSetup({ legacy: null, needPin: false }); };
+  const enter = (session, next, { needPin = false } = {}) => {
+    reset(); setUnlocked(Boolean(session.demo));
+    setSetup({ legacy: session.demo ? null : legacyFor(session.username), needPin });
+    setState({ auth: session, data: next });
+  };
+  const logout = () => {
+    localStorage.removeItem(KEY_SESSION);
+    if (isDemo) localStorage.removeItem(KEY_DEMO);
+    reset(); setState({ auth: null, data: null });
+  };
+  const wipe = () => {
+    localStorage.removeItem(dataKey(account));
+    if (localStorage.getItem(`${KEY_LEGACY}_claimed`) === account) [KEY_LEGACY, `${KEY_LEGACY}_v1`].forEach((k) => localStorage.removeItem(k));
+    const all = readJson(KEY_ACCOUNTS, {});
+    if (SB_READY) { delete all[account]; localStorage.setItem(KEY_ACCOUNTS, JSON.stringify(all)); }
+    logout();
+  };
+  const lock = () => { setUnlocked(false); setTab('beranda'); };
 
   const requireOwner = (fn) => (unlocked ? fn() : setPinThen(() => fn));
-  const requirePro = (fn) => (data.isPro ? fn() : setUpgrade(true));
+  const requirePro = (fn) => (isPro ? fn() : setUpgrade(true));
+  const goTab = (id, why = '') => { const go = () => { setIntent(why); setTab(id); }; return id === 'beranda' ? go() : requireOwner(go); };
   const askVoid = (info, apply) => setVoidReq({
     ...info,
     apply: (reason) => {
@@ -1276,87 +1682,86 @@ function GeraSaku() {
   const print = (node) => setPrintJob({ node, n: Date.now() });
 
   const dark = theme === 'dark';
-  const accent = data?.isPro ? data.customBranding.accent : DEFAULT_ACCENT;
+  const accent = isPro ? data.customBranding.accent : DEFAULT_ACCENT;
   const vars = {
     '--accent': accent, '--on-accent': textOn(accent),
-    '--bg': dark ? '#181b22' : '#FFFFFF', '--card': dark ? '#222630' : '#FFFFFF',
-    '--text': dark ? '#F8FAFC' : '#2a2e39', '--muted': dark ? '#9aa3b5' : '#6b7280', '--line': dark ? '#323846' : '#e5e7eb',
+    '--bg': dark ? '#12151C' : '#F6F8FA', '--card': dark ? '#1B202B' : '#FFFFFF',
+    '--text': dark ? '#F8FAFC' : '#2A2E39', '--muted': dark ? '#94a3b8' : '#64748b',
+    '--line': dark ? '#1e293b' : 'rgba(226,232,240,0.7)',
     colorScheme: theme,
   };
-  const themeBtn = <button type="button" aria-label="Ganti tema" onClick={() => setTheme(dark ? 'light' : 'dark')} className="rounded-xl border border-[var(--line)] p-2">{dark ? <Sun size={16} /> : <Moon size={16} />}</button>;
-  const active = TABS.find((t) => t.id === (unlocked ? tab : 'kasir')) || TABS[0];
-  const labelOf = (t) => (data?.isPro && str(data.customBranding.tabLabels[t.id])) || t.label;
+  const themeBtn = <button type="button" aria-label="Ganti tema" onClick={() => setTheme(dark ? 'light' : 'dark')} className="rounded-xl border border-[var(--line)] p-2">{dark ? <Sun size={18} /> : <Moon size={18} />}</button>;
+  const gear = <button type="button" aria-label="Bantuan" onClick={() => setHelp(true)} className="rounded-xl border border-[var(--line)] p-2"><Settings size={18} /></button>;
+  const active = TABS.find((t) => t.id === (unlocked ? tab : 'beranda')) || TABS[0];
   const View = active.View;
+  const context = {
+    data, update, toast, askVoid, requirePro, print, isPro, account, isDemo, unlocked, intent, setIntent, activate, syncProfile, logout, wipe, lock,
+    openCashier: (recap = false) => setCashier({ recap }),
+    goOwner: goTab,
+    openUpgrade: () => setUpgrade(true),
+  };
 
   return (
-    <Ctx.Provider value={{ data, update, toast, askVoid, requirePro, print }}>
+    <Ctx.Provider value={context}>
       <style>{`#gera-print{display:none}@media print{body>*:not(#gera-print){display:none!important}#gera-print{display:block!important;color:#000;background:#fff;font:12px system-ui,sans-serif;padding:8px}}`}</style>
       <div style={vars} className="min-h-[100dvh] bg-slate-900 text-[var(--text)] tabular-nums md:flex md:items-center md:justify-center md:p-4">
         <div className="relative mx-auto flex h-[100dvh] w-full max-w-md flex-col overflow-hidden bg-[var(--bg)] md:h-[min(900px,94dvh)] md:rounded-[2rem] md:border-4 md:border-slate-700 md:shadow-2xl">
           {!data ? (
             <>
-              <div className="flex justify-end p-3 pb-0">{themeBtn}</div>
-              <Welcome existing={loadData(KEY_USER)} toast={toast} onSecret={() => setDev(true)}
-                onDemo={() => enter('demo', loadData(KEY_DEMO) || demoData())}
-                onContinue={() => enter('user', loadData(KEY_USER))}
-                onCreate={(d) => enter('user', d)}
-                onRestore={(d) => enter('user', d)} />
+              <div className="flex justify-end gap-2 p-3 pb-0">{themeBtn}{gear}</div>
+              <Gate onSecret={() => setDev(true)} onEnter={enter} onDemo={() => enter({ demo: true }, loadData(KEY_DEMO) || demoData())} />
             </>
           ) : (
             <>
-              {mode === 'demo' && (
-                <div className="flex items-center justify-between gap-2 bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-900">
+              {isDemo && !cashier && (
+                <div className="flex items-center justify-between gap-2 bg-amber-400 px-4 py-1.5 text-xs font-semibold text-slate-900">
                   <span>Mode Demo (PIN 1234)</span>
-                  <button type="button" className="underline" onClick={() => { localStorage.removeItem(KEY_DEMO); exit(); }}>Keluar / Buat akun kosong</button>
+                  <button type="button" className="underline" onClick={logout}>Keluar / Buat akun</button>
                 </div>
               )}
-              <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-3 py-2">
-                <div className="flex min-w-0 items-center gap-2">
-                  {data.isPro && data.customBranding.logo && <img src={data.customBranding.logo} alt="" className="h-9 w-9 rounded-xl object-cover" />}
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-extrabold">{data.profile.businessName} {data.isPro && <span className="rounded bg-amber-400 px-1 text-[9px] text-slate-900">PRO</span>}</p>
-                    <p className="text-[10px] text-[var(--muted)]">Gera Saku <SecretTag onUnlock={() => setDev(true)} /></p>
-                  </div>
-                </div>
-                <div className="flex shrink-0 gap-1">
-                  {themeBtn}
-                  {unlocked
-                    ? <button type="button" aria-label="Kunci Layar ke Mode Kasir" title="Kunci Layar ke Mode Kasir" onClick={() => { setUnlocked(false); setTab('kasir'); setSettings(false); }} className="flex items-center gap-1 rounded-xl border border-[var(--line)] px-2 text-[10px] font-bold"><Unlock size={14} />Kunci</button>
-                    : <button type="button" aria-label="Buka mode Owner" onClick={() => requireOwner(() => {})} className="rounded-xl border border-[var(--line)] p-2"><Lock size={16} /></button>}
-                  <button type="button" aria-label="Pengaturan" onClick={() => requireOwner(() => setSettings(true))} className="relative rounded-xl border border-[var(--line)] p-2"><Settings size={16} />{!unlocked && <Lock size={9} className="absolute right-0.5 top-0.5" />}</button>
-                </div>
-              </header>
-              <main className="flex-1 overflow-y-auto p-3"><View /></main>
-              <nav className="grid grid-cols-5 border-t border-[var(--line)] bg-[var(--card)]">
-                {TABS.map((t) => {
-                  const Icon = t.icon, locked = !unlocked && t.id !== 'kasir', on = active.id === t.id;
-                  return (
-                    <div key={t.id} className="relative">
-                      <button type="button" onClick={() => (t.id === 'kasir' ? setTab(t.id) : requireOwner(() => setTab(t.id)))} className={`flex w-full flex-col items-center gap-0.5 py-2 text-[10px] font-semibold ${on ? '' : 'text-[var(--muted)]'}`}>
-                        <span className={`rounded-lg px-3 py-1 ${on ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}>{locked ? <Lock size={16} /> : <Icon size={16} />}</span>
-                        <span className="max-w-full truncate px-0.5">{labelOf(t)}</span>
-                      </button>
-                      <button type="button" aria-label={`Ubah label ${t.label}`} title="Ubah label (Pro)" onClick={() => requireOwner(() => requirePro(() => setRename({ id: t.id, value: labelOf(t) })))} className="absolute right-0.5 top-0.5 p-0.5 text-[var(--muted)]">
-                        <Pencil size={9} />{!data.isPro && <span className="text-[7px]">🔒</span>}
-                      </button>
+              {cashier ? <KasirScreen startRecap={cashier.recap} onBack={() => setCashier(null)} /> : (
+                <>
+                  <header className="flex items-center justify-between gap-2 bg-[var(--card)] px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--on-accent)]"><Store size={18} /></span>
+                      <p className="font-extrabold">Gera Saku</p>
                     </div>
-                  );
-                })}
-              </nav>
-              {settings && <SettingsModal isDemo={mode === 'demo'} onClose={() => setSettings(false)} onExit={exit} />}
+                    <div className="flex items-center gap-1.5">
+                      {isPro
+                        ? <span className="rounded-full border border-amber-400 px-3 py-1 text-xs font-extrabold text-amber-500">PRO</span>
+                        : <button type="button" onClick={() => setUpgrade(true)} className="rounded-full bg-[var(--accent)] px-3 py-2 text-xs font-extrabold text-[var(--on-accent)]">Upgrade Pro</button>}
+                      {themeBtn}{gear}
+                    </div>
+                  </header>
+                  <main className="flex-1 overflow-y-auto p-4"><View /></main>
+                  <nav className="grid grid-cols-5 border-t border-[var(--line)] bg-[var(--card)]">
+                    {TABS.map((t) => {
+                      const Icon = t.icon, on = active.id === t.id;
+                      return (
+                        <button type="button" key={t.id} onClick={() => goTab(t.id)} className={`flex flex-col items-center gap-0.5 py-2 text-[11px] font-semibold ${on ? '' : 'text-[var(--muted)]'}`}>
+                          <span className={`rounded-full px-4 py-1 ${on ? 'bg-[var(--accent)] text-[var(--on-accent)]' : ''}`}><Icon size={18} /></span>{t.label}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                </>
+              )}
               {voidReq && <VoidModal request={voidReq} onCancel={() => setVoidReq(null)} />}
               {pinThen && <PinModal onClose={() => setPinThen(null)} onSuccess={() => { setUnlocked(true); pinThen(); setPinThen(null); }} />}
               {upgrade && <UpgradeModal onClose={() => setUpgrade(false)} />}
-              {rename && (
-                <Modal title="Ubah Label Tab" onClose={() => setRename(null)}>
-                  <Input autoFocus maxLength={12} value={rename.value} onChange={(e) => setRename({ ...rename, value: e.target.value })} />
-                  <Btn className="w-full" onClick={() => { update((d) => ({ ...d, customBranding: { ...d.customBranding, tabLabels: { ...d.customBranding.tabLabels, [rename.id]: rename.value.trim() } } })); setRename(null); }}>Simpan</Btn>
-                </Modal>
-              )}
+              <SetupModal key={account} legacy={setup.legacy} needPin={setup.needPin}
+                onImport={() => {
+                  localStorage.setItem(`${KEY_LEGACY}_claimed`, account);
+                  update((d) => ({ ...setup.legacy, proExpiresAt: d.proExpiresAt, usedKeys: d.usedKeys, pendingKeys: d.pendingKeys, profile: { ...setup.legacy.profile, whatsapp: setup.legacy.profile.whatsapp || d.profile.whatsapp } }));
+                  setSetup({ legacy: null, needPin: false }); toast('Data lama dipindahkan');
+                }}
+                onSkipImport={() => setSetup((s) => ({ ...s, legacy: null }))}
+                onPin={(ownerPin) => { update((d) => ({ ...d, profile: { ...d.profile, ownerPin } })); setSetup({ legacy: null, needPin: false }); }} />
             </>
           )}
+          {help && <HelpModal onClose={() => setHelp(false)} onSecret={() => { setHelp(false); setDev(true); }} />}
           {dev && <DevConsole data={data} update={update} toast={toast} onClose={() => setDev(false)} />}
-          {toastMsg && <div role="status" className="pointer-events-none absolute inset-x-4 top-14 z-[70] rounded-xl bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-white shadow-lg">{toastMsg}</div>}
+          {toastMsg && <div role="status" className="pointer-events-none absolute inset-x-4 top-16 z-[70] rounded-xl bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-white shadow-lg">{toastMsg}</div>}
         </div>
       </div>
       {printJob && createPortal(<div id="gera-print" key={printJob.n}>{printJob.node}</div>, document.body)}
@@ -1381,4 +1786,4 @@ class ErrorBoundary extends React.Component {
 
 export default function App() {
   return <ErrorBoundary><GeraSaku /></ErrorBoundary>;
-                }
+                                                                                    }
