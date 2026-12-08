@@ -856,7 +856,7 @@ function KasirScreen({ onBack, startRecap }) {
             {[['Omzet Tunai', cashSales], ['Omzet QRIS', by('QRIS')], ['Omzet Transfer', by('Transfer')], ['Modal Awal', shift.openingCash]].map(([l, v]) => <p key={l} className="flex justify-between"><span>{l}</span><b>{rp(v)}</b></p>)}
             <p className="flex justify-between border-t border-[var(--line)] pt-1"><span>Uang seharusnya di laci</span><b>{rp(expected)}</b></p>
           </div>
-                    <Field label="Uang fisik di laci"><Money value={counted} onChange={setCounted} className="appearance-none !bg-[var(--card)]" /></Field>
+                              <Field label="Uang fisik di laci"><Money type="text" placeholder="0" value={counted} onChange={(v) => setCounted(v.replace(/\D/g, ''))} className="appearance-none !bg-[var(--card)] [transform:translateZ(0)]" /></Field>
           {counted !== '' && <p className={`text-center font-bold ${diff === 0 ? 'text-emerald-500' : 'text-red-500'}`}>{diff === 0 ? 'Pas ✓' : `Selisih ${diff > 0 ? 'lebih' : 'kurang'} ${rp(Math.abs(diff))}`}</p>}
           <Btn className="w-full" disabled={counted === ''} onClick={closeShift}><MessageCircle size={16} />Kirim ke Owner & Tutup Shift</Btn>
         </Modal>
