@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.gera_saku.twa",
+        "sha256_cert_fingerprints": ["12:E8:50:AD:21:1E:E2:77:38:C3:9A:B0:BD:47:10:C1:CA:87:4A:AD:51:70:85:08:CE:96:14:40:75:65:67:94"]
+      }
+    }]
