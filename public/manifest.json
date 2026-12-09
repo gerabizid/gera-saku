@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "Gera Saku — Kasir & HPP UMKM",
+  "short_name": "Gera Saku",
+  "description": "Aplikasi kasir POS, pembukuan saku, dan kalkulator HPP untuk UMKM.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0F17",
+  "theme_color": "#2A2E39",
+  "categories": ["business", "finance", "productivity"],
+  "icons": [
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
