@@ -382,9 +382,9 @@ const Empty = ({ icon: Icon, title, hint }) => (
 );
 function Modal({ title, onClose, children, z = 'z-40' }) {
   return (
-    <div className={`fixed inset-0 ${z} flex items-end justify-center bg-black/50`} onClick={onClose}>
-      <div role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl border-t border-[var(--line)] bg-[var(--card)] text-[var(--text)]">
-        <div className="mx-auto mt-2 h-1.5 w-10 shrink-0 rounded-full bg-[var(--muted)] opacity-30" />
+    <div className={`fixed inset-0 ${z} flex items-end justify-center bg-black/50 md:items-center md:p-6`} onClick={onClose}>
+      <div role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-2xl border-t border-[var(--line)] md:max-w-lg md:rounded-2xl md:border bg-[var(--card)] text-[var(--text)]">
+        <div className="mx-auto mt-2 h-1.5 w-10 shrink-0 rounded-full bg-[var(--muted)] opacity-30 md:hidden" />
         <div className="flex items-center justify-between px-5 py-3">
           <h3 className="font-bold tracking-tight">{title}</h3>
           <button type="button" onClick={onClose} aria-label="Tutup"><X size={20} /></button>
@@ -824,67 +824,8 @@ function KasirScreen({ onBack, startRecap }) {
     setClosing(false); toast('Shift ditutup'); onBack();
   };
 
-  return (
+  const cartBody = (
     <>
-      <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">
-        {back}
-        <Btn variant="ghost" className="!text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}><MessageCircle size={14} />Kirim Rekapan Shift</Btn>
-      </header>
-      <div className="flex gap-1 p-3 pb-0">
-        {[['sell', 'Jualan'], ['history', 'Riwayat Hari Ini']].map(([v, l]) => (
-          <button type="button" key={v} onClick={() => setView(v)} className={`min-h-10 flex-1 rounded-full text-sm font-bold ${view === v ? 'bg-[var(--text)] text-[var(--card)]' : 'border border-[var(--line)] bg-[var(--card)] text-[var(--muted)]'}`}>{l}</button>
-        ))}
-      </div>
-      <main className="flex-1 overflow-y-auto p-3">
-      {view === 'sell' ? (
-      <div className="flex gap-2 pb-20">
-        <aside className="w-24 shrink-0 space-y-1.5">
-          {[{ id: 'all', name: 'Semua' }, ...data.categories].map((c) => (
-            <button type="button" key={c.id} onClick={() => setCat(c.id)} className={`w-full break-words rounded-xl border px-2 py-3 text-xs font-semibold ${cat === c.id ? 'border-transparent bg-[var(--text)] text-[var(--card)]' : 'border-[var(--line)] bg-[var(--card)]'}`}>{c.name}</button>
-          ))}
-        </aside>
-        <div className="min-w-0 flex-1">
-          {shown.length === 0 ? <Empty icon={Coffee} title="Belum ada menu" hint="Owner menambah menu di tab HPP." /> : (
-            <div className="grid grid-cols-2 gap-2">
-              {shown.map((p) => (
-                <button type="button" key={p.id} onClick={() => add(p)} className={`${cardCls} text-left active:scale-[0.98] transition-all duration-150`}>
-                  {isPro && p.image ? <img src={p.image} alt="" className="mb-1.5 aspect-square w-full rounded-xl object-cover" /> : <div className="mb-1.5 flex aspect-[2/1] items-center justify-center rounded-xl bg-[var(--bg)]"><Coffee size={20} className="text-[var(--muted)]" /></div>}
-                  <p className="text-xs font-semibold leading-tight">{p.name}</p>
-                  <p className="text-sm font-bold tabular-nums">{rp(p.price)}</p>
-                </button>
-              ))}
-            </div>
-          )}
-          {lockedCount > 0 && <button type="button" onClick={() => requirePro(() => {})} className="mt-2 w-full text-xs">{lockedCount} menu terkunci <ProBadge /></button>}
-        </div>
-      </div>
-      ) : (
-        <div className="space-y-2">
-          {todays.length === 0 && <Empty icon={FileText} title="Belum ada transaksi" hint="Transaksi hari ini tampil di sini." />}
-          {todays.map((t) => (
-            <div key={t.id} className={`${cardCls} space-y-2 text-xs`}>
-              <div className="flex justify-between gap-2"><b>{fmtDate(t.date)} · {t.method}</b><b className="tabular-nums">{rp(t.total)}</b></div>
-              <p className="text-[var(--muted)]">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
-              {t.voided ? <p className="text-red-500">VOID: {t.voidReason}</p> : (
-                <div className="grid grid-cols-2 gap-2">
-                  <Btn variant="ghost" className="!text-xs" onClick={() => openWa('', receiptText(data, t))}><MessageCircle size={14} />Kirim Ulang Struk</Btn>
-                  <Btn variant="danger" className="!text-xs" onClick={() => voidTrx(t)}>Void Transaksi</Btn>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-      </main>
-
-      {view === 'sell' && count > 0 && (
-        <div className="absolute inset-x-3 bottom-3 z-10">
-          <Btn className="w-full !justify-between !py-3.5" onClick={() => setCartOpen(true)}><span className="flex items-center gap-2"><ShoppingCart size={18} />{count} item</span><span className="tabular-nums">{rp(total)}</span></Btn>
-        </div>
-      )}
-
-      {cartOpen && cart.length > 0 && (
-        <Modal title="Keranjang" onClose={() => setCartOpen(false)}>
           {cart.map((i) => (
             <div key={i.id} className="flex items-center gap-2 text-sm">
               <div className="min-w-0 flex-1"><p className="truncate font-semibold">{i.name}</p><p className="text-xs tabular-nums text-[var(--muted)]">{rp(i.price)}</p></div>
@@ -901,6 +842,79 @@ function KasirScreen({ onBack, startRecap }) {
             <Btn variant="ghost" onClick={() => setPay('Transfer')}>Transfer</Btn>
           </div>
           <Btn variant="ghost" className="w-full !text-red-500" onClick={resetCart}>Reset Keranjang</Btn>
+    </>
+  );
+
+  return (
+    <>
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">
+        {back}
+        <Btn variant="ghost" className="!text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}><MessageCircle size={14} />Kirim Rekapan Shift</Btn>
+      </header>
+      <div className="flex gap-1 p-3 pb-0">
+        {[['sell', 'Jualan'], ['history', 'Riwayat Hari Ini']].map(([v, l]) => (
+          <button type="button" key={v} onClick={() => setView(v)} className={`min-h-10 flex-1 rounded-full text-sm font-bold ${view === v ? 'bg-[var(--text)] text-[var(--card)]' : 'border border-[var(--line)] bg-[var(--card)] text-[var(--muted)]'}`}>{l}</button>
+        ))}
+      </div>
+      <main className="flex-1 overflow-y-auto p-3 md:p-5">
+      <div className="mx-auto w-full max-w-6xl">
+      {view === 'sell' ? (
+      <div className="flex gap-2 pb-20 md:gap-4 md:pb-0">
+      <div className="flex min-w-0 flex-1 gap-2 md:gap-4">
+        <aside className="w-24 shrink-0 space-y-1.5 md:w-32">
+          {[{ id: 'all', name: 'Semua' }, ...data.categories].map((c) => (
+            <button type="button" key={c.id} onClick={() => setCat(c.id)} className={`w-full break-words rounded-xl border px-2 py-3 text-xs font-semibold ${cat === c.id ? 'border-transparent bg-[var(--text)] text-[var(--card)]' : 'border-[var(--line)] bg-[var(--card)]'}`}>{c.name}</button>
+          ))}
+        </aside>
+        <div className="min-w-0 flex-1">
+          {shown.length === 0 ? <Empty icon={Coffee} title="Belum ada menu" hint="Owner menambah menu di tab HPP." /> : (
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-3 md:gap-3 xl:grid-cols-4">
+              {shown.map((p) => (
+                <button type="button" key={p.id} onClick={() => add(p)} className={`${cardCls} text-left active:scale-[0.98] transition-all duration-150`}>
+                  {isPro && p.image ? <img src={p.image} alt="" className="mb-1.5 aspect-square w-full rounded-xl object-cover" /> : <div className="mb-1.5 flex aspect-[2/1] items-center justify-center rounded-xl bg-[var(--bg)]"><Coffee size={20} className="text-[var(--muted)]" /></div>}
+                  <p className="text-xs font-semibold leading-tight">{p.name}</p>
+                  <p className="text-sm font-bold tabular-nums">{rp(p.price)}</p>
+                </button>
+              ))}
+            </div>
+          )}
+          {lockedCount > 0 && <button type="button" onClick={() => requirePro(() => {})} className="mt-2 w-full text-xs">{lockedCount} menu terkunci <ProBadge /></button>}
+        </div>
+      </div>
+      <aside className={`${cardCls} hidden w-80 shrink-0 space-y-3 self-start md:sticky md:top-0 md:block md:max-h-[calc(100dvh-9rem)] md:overflow-y-auto lg:w-96`}>
+        <h2 className="font-bold tracking-tight">Keranjang</h2>
+        {cart.length ? cartBody : <p className="py-8 text-center text-sm text-[var(--muted)]">Pilih menu untuk mulai transaksi.</p>}
+      </aside>
+      </div>
+      ) : (
+        <div className="space-y-2 md:grid md:grid-cols-2 md:gap-3 md:space-y-0 xl:grid-cols-3">
+          {todays.length === 0 && <Empty icon={FileText} title="Belum ada transaksi" hint="Transaksi hari ini tampil di sini." />}
+          {todays.map((t) => (
+            <div key={t.id} className={`${cardCls} space-y-2 text-xs`}>
+              <div className="flex justify-between gap-2"><b>{fmtDate(t.date)} · {t.method}</b><b className="tabular-nums">{rp(t.total)}</b></div>
+              <p className="text-[var(--muted)]">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
+              {t.voided ? <p className="text-red-500">VOID: {t.voidReason}</p> : (
+                <div className="grid grid-cols-2 gap-2">
+                  <Btn variant="ghost" className="!text-xs" onClick={() => openWa('', receiptText(data, t))}><MessageCircle size={14} />Kirim Ulang Struk</Btn>
+                  <Btn variant="danger" className="!text-xs" onClick={() => voidTrx(t)}>Void Transaksi</Btn>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      </div>
+      </main>
+
+      {view === 'sell' && count > 0 && (
+        <div className="absolute inset-x-3 bottom-3 z-10 md:hidden">
+          <Btn className="w-full !justify-between !py-3.5" onClick={() => setCartOpen(true)}><span className="flex items-center gap-2"><ShoppingCart size={18} />{count} item</span><span className="tabular-nums">{rp(total)}</span></Btn>
+        </div>
+      )}
+
+      {cartOpen && cart.length > 0 && (
+        <Modal title="Keranjang" z="z-40 md:hidden" onClose={() => setCartOpen(false)}>
+          {cartBody}
         </Modal>
       )}
 
@@ -961,12 +975,12 @@ function BerandaTab() {
     ['Rekap Shift', ClipboardList, () => (data.shift ? openCashier(true) : (toast('Buka shift dulu'), openCashier()))],
   ];
   return (
-    <div className="space-y-4">
-      <div>
+    <div className="space-y-4 lg:grid lg:grid-cols-3 lg:items-start lg:gap-4 lg:space-y-0">
+      <div className="lg:col-span-3">
         <h1 className="text-xl font-bold tracking-tight">Halo, {data.shift ? `Kasir ${data.shift.cashier}` : data.profile.ownerName} 👋</h1>
         <p className="text-sm text-[var(--muted)]">{data.profile.businessName}</p>
       </div>
-      <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--hero)] p-5 text-white">
+      <div className="space-y-4 rounded-xl border border-[var(--line)] bg-[var(--hero)] p-5 text-white lg:col-span-2">
         <div><p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Omzet Hari Ini</p><p className="mt-1 text-4xl font-bold tracking-tight tabular-nums">{rp(omzet)}</p></div>
         <div className="flex gap-8 border-t border-white/10 pt-3 text-sm">
           <div><p className="text-[11px] uppercase tracking-wider text-slate-400">Transaksi</p><b className="tabular-nums">{today.length}</b></div>
@@ -974,7 +988,7 @@ function BerandaTab() {
         </div>
         <Btn className="w-full !py-4 !text-base" onClick={() => openCashier()}><ShoppingCart size={20} />Buka Mode Kasir</Btn>
       </div>
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-2 lg:grid-cols-2 lg:gap-4">
         {actions.map(([l, Icon, run]) => (
           <button type="button" key={l} onClick={run} className="flex flex-col items-center gap-1.5 text-[11px] font-semibold active:scale-[0.98] transition-all duration-150">
             <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--line)] bg-[var(--card)]"><Icon size={20} strokeWidth={1.75} /></span><span className="text-[var(--muted)]">{l}</span>
@@ -1101,20 +1115,20 @@ function SakuTab() {
   );
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-2">
+    <div className="space-y-4 lg:grid lg:grid-cols-3 lg:items-start lg:gap-4 lg:space-y-0">
+      <div className="grid grid-cols-2 gap-2 lg:col-span-3 lg:grid-cols-4 lg:gap-4">
         {[['Saldo Saku Bersih', balance], ['Omzet Hari Ini', omzet], ['Laba Riil Hari Ini', profit], ['Total Piutang', debt]].map(([l, v]) => (
           <div key={l} className={cardCls}><p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">{l}</p><p className="text-lg font-bold tracking-tight tabular-nums">{rp(v)}</p></div>
         ))}
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 lg:col-span-3 lg:grid-cols-4">
         <Btn onClick={() => open('cash')}><Plus size={14} />Catat Kas</Btn>
         <Btn variant="ghost" onClick={() => open('debt')}><Plus size={14} />Catat Piutang</Btn>
         <Btn variant="ghost" onClick={() => requirePro(exportCsv)}><Download size={14} />Excel (.CSV){!isPro && <ProBadge />}</Btn>
         <Btn variant="ghost" onClick={() => requirePro(printReport)}><Printer size={14} />PDF{!isPro && <ProBadge />}</Btn>
       </div>
 
-      <section className="space-y-2">
+      <section className="space-y-2 lg:col-start-3 lg:row-start-3">
         <h3 className="text-sm font-bold tracking-tight">Piutang Belum Lunas</h3>
         {unpaid.length === 0 && <Empty icon={Wallet} title="Tidak ada piutang" hint="Semua tagihan sudah beres." />}
         {unpaid.map((r) => (
@@ -1129,6 +1143,7 @@ function SakuTab() {
         ))}
       </section>
 
+      <div className="space-y-4 lg:col-span-2 lg:col-start-1 lg:row-start-3">
       <div className="flex gap-1">
         {['today', '7', '30', 'all'].map((p) => <button type="button" key={p} onClick={() => setPeriod(p)} className={`flex-1 rounded-xl border border-[var(--line)] py-1.5 text-xs font-semibold ${period === p ? 'bg-[var(--text)] text-[var(--card)]' : ''}`}>{PERIODS[p]}</button>)}
       </div>
@@ -1145,6 +1160,7 @@ function SakuTab() {
           <p className="text-amber-500">Alasan: {l.reason}</p>
         </div>
       )} />
+      </div>
 
       {modal && (
         <Modal title={modal === 'cash' ? 'Catat Kas' : 'Catat Piutang'} onClose={() => setModal(null)}>
@@ -1191,8 +1207,8 @@ function InvoiceTab() {
   };
 
   return (
-    <div className="space-y-3">
-      <div className={`${cardCls} space-y-2`}>
+    <div className="space-y-3 md:grid md:grid-cols-5 md:items-start md:gap-4 md:space-y-0">
+      <div className={`${cardCls} space-y-2 md:col-span-2`}>
         <h2 className="font-bold">Buat Invoice / Penawaran</h2>
         <Input placeholder="Nama pelanggan" value={f.customer} onChange={(e) => setF({ ...f, customer: e.target.value })} />
         <Input placeholder="No. WA (opsional)" inputMode="tel" value={f.whatsapp} onChange={(e) => setF({ ...f, whatsapp: e.target.value })} />
@@ -1220,6 +1236,7 @@ function InvoiceTab() {
         </div>
         <Btn className="w-full" disabled={!f.customer.trim() || !f.items.length || total <= 0} onClick={save}>Simpan Invoice</Btn>
       </div>
+      <div className="space-y-2 md:col-span-3">
       {data.invoices.length === 0 && <Empty icon={FileText} title="Belum ada invoice" hint="Invoice tersimpan tampil di sini." />}
       {data.invoices.map((inv) => (
         <div key={inv.id} className={`${cardCls} flex items-center justify-between gap-2 text-xs`}>
@@ -1230,6 +1247,7 @@ function InvoiceTab() {
           <Btn variant="ghost" className="!py-1.5 !text-xs" onClick={() => print(<InvoiceDoc data={data} inv={inv} />)}><Printer size={14} />PDF</Btn>
         </div>
       ))}
+      </div>
     </div>
   );
 }
@@ -1317,7 +1335,7 @@ function MenuSegment() {
     setCatForm(null);
   };
   return (
-    <div className="space-y-3">
+    <div className="cols-md space-y-3 md:space-y-0">
       <Btn className="w-full" onClick={() => (catFull ? requirePro(() => {}) : setCatForm({ id: '', name: '' }))}><Plus size={14} />Buat Kategori Baru{catFull && <ProBadge />}</Btn>
       {!isPro && <p className="text-center text-xs text-[var(--muted)]">Free: {data.categories.length}/{FREE_CATEGORIES} kategori · {data.products.length}/{FREE_PRODUCTS} menu</p>}
       {data.categories.length === 0 && <Empty icon={Calculator} title="Belum ada kategori" hint="Buat kategori dulu, lalu isi menu." />}
@@ -1375,7 +1393,7 @@ function BepSegment() {
   const set = (k, v) => update((d) => ({ ...d, target: { ...d.target, [k]: pos(v) } }));
   const s = bepStats(data);
   return (
-    <div className="space-y-3">
+    <div className="cols-md space-y-3 md:space-y-0">
       <div className={`${cardCls} space-y-2`}>
         <Field label="Modal awal usaha"><Money value={t.capital || ''} onChange={(v) => set('capital', v)} /></Field>
         <Field label="Biaya operasional bulanan"><Money value={t.fixedCost || ''} onChange={(v) => set('fixedCost', v)} /></Field>
@@ -1449,7 +1467,7 @@ function ProfilTab() {
     } catch { toast('File cadangan tidak valid'); }
   };
   return (
-    <div className="space-y-3">
+    <div className="cols-md space-y-3 md:space-y-0">
       <div className={`${cardCls} space-y-3`}>
         <div className="flex items-center justify-between gap-2">
           <div><p className="text-sm font-bold">{isDemo ? 'Mode Demo' : `@${account}`}</p>
@@ -1567,7 +1585,7 @@ function Gate({ onDemo, onEnter, onSecret }) {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
+    <div className="mx-auto w-full max-w-md flex-1 overflow-y-auto p-6">
       <div className="mb-6 mt-4 text-center">
         <div className="mx-auto mb-3 w-16"><Logo size={64} /></div>
         <h1 className="text-3xl font-bold tracking-tight">Gera Saku</h1>
@@ -1874,9 +1892,9 @@ function GeraSaku() {
 
   return (
     <Ctx.Provider value={context}>
-      <style>{`button:not(:disabled){transition:transform .15s,background-color .15s,opacity .15s}button:not(:disabled):active{transform:scale(.98)}#gera-print{display:none}@media print{body>*:not(#gera-print){display:none!important}#gera-print{display:block!important;color:#000;background:#fff;font:12px system-ui,sans-serif;padding:8px}}`}</style>
-      <div style={vars} className="min-h-[100dvh] bg-slate-900 text-[var(--text)] tabular-nums md:flex md:items-center md:justify-center md:p-4">
-        <div className="relative mx-auto flex h-[100dvh] w-full max-w-md flex-col overflow-hidden bg-[var(--bg)] md:h-[min(900px,94dvh)] md:rounded-3xl md:border-4 md:border-slate-700">
+      <style>{`html,body{overflow-x:hidden}@media(min-width:768px){.cols-md{column-count:2;column-gap:1rem}.cols-md>*{break-inside:avoid;margin-bottom:.75rem}}button:not(:disabled){transition:transform .15s,background-color .15s,opacity .15s}button:not(:disabled):active{transform:scale(.98)}#gera-print{display:none}@media print{body>*:not(#gera-print){display:none!important}#gera-print{display:block!important;color:#000;background:#fff;font:12px system-ui,sans-serif;padding:8px}}`}</style>
+      <div style={vars} className="min-h-[100dvh] bg-slate-900 text-[var(--text)] tabular-nums md:bg-[var(--bg)]">
+        <div className="relative mx-auto flex h-[100dvh] w-full max-w-md flex-col overflow-hidden bg-[var(--bg)] md:max-w-none">
           {!data ? (
             <>
               <div className="flex justify-end gap-2 p-3 pb-0">{themeBtn}{gear}</div>
@@ -1904,18 +1922,20 @@ function GeraSaku() {
                       {themeBtn}{gear}
                     </div>
                   </header>
-                  <main className="flex-1 overflow-y-auto p-4"><View /></main>
-                  <nav className="grid grid-cols-5 border-t border-[var(--line)] bg-[var(--card)]">
+                  <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+                  <main className="min-w-0 flex-1 overflow-y-auto p-4 md:p-6"><div className="mx-auto w-full max-w-6xl"><View /></div></main>
+                  <nav className="grid grid-cols-5 border-t border-[var(--line)] bg-[var(--card)] md:order-first md:flex md:w-52 md:shrink-0 md:flex-col md:gap-1 md:border-r md:border-t-0 md:p-3">
                     {TABS.map((t) => {
                       const Icon = t.icon, on = active.id === t.id;
                       return (
-                        <button type="button" key={t.id} onClick={() => goTab(t.id)} className={`relative flex flex-col items-center gap-1 pb-2 pt-2.5 text-[11px] font-semibold ${on ? 'text-[var(--text)]' : 'text-[var(--muted)]'}`}>
-                          {on && <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-[var(--accent)]" />}
+                        <button type="button" key={t.id} onClick={() => goTab(t.id)} className={`relative flex flex-col items-center gap-1 pb-2 pt-2.5 text-[11px] font-semibold md:flex-row md:gap-3 md:rounded-xl md:px-3 md:py-2.5 md:text-sm ${on ? 'text-[var(--text)] md:bg-[var(--field)]' : 'text-[var(--muted)] md:hover:bg-[var(--field)]'}`}>
+                          {on && <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-[var(--accent)] md:inset-x-auto md:inset-y-2 md:left-0 md:h-auto md:w-1" />}
                           <Icon size={20} strokeWidth={on ? 2.25 : 1.75} />{t.label}
                         </button>
                       );
                     })}
                   </nav>
+                  </div>
                 </>
               )}
               {voidReq && <VoidModal request={voidReq} onCancel={() => setVoidReq(null)} />}
@@ -1933,7 +1953,7 @@ function GeraSaku() {
           )}
           {help && <HelpModal onClose={() => setHelp(false)} onSecret={() => { setHelp(false); setDev(true); }} />}
           {dev && <DevConsole data={data} update={update} toast={toast} onClose={() => setDev(false)} />}
-          {toastMsg && <div role="status" className="pointer-events-none absolute inset-x-4 top-16 z-[70] rounded-xl bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-white">{toastMsg}</div>}
+          {toastMsg && <div role="status" className="pointer-events-none absolute inset-x-4 top-16 z-[70] md:mx-auto md:max-w-sm rounded-xl bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-white">{toastMsg}</div>}
         </div>
       </div>
       {printJob && createPortal(<div id="gera-print" key={printJob.n}>{printJob.node}</div>, document.body)}
