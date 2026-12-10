@@ -2,6 +2,7 @@
 // Data operasional: localStorage per akun. Supabase: login (Auth) & status langganan (tabel gera_saku_users).
 import React, { useState, useEffect, useRef, createContext, useContext } from 'react';
 import { createPortal } from 'react-dom';
+import { RealtimeClient } from '@supabase/realtime-js';
 import {
   Home, Wallet, FileText, Calculator, User, Settings, Sun, Moon, Lock,
   Plus, Minus, Trash2, X, Pencil, Download, Upload, Printer, MessageCircle,
@@ -450,6 +451,75 @@ const InvoiceDoc = ({ data, inv }) => (
     <Watermark data={data} />
   </div>
 );
+
+/* ───────────────────────── Sinkron multi-perangkat (transaksi, arus kas, log) ───────────────────────── */
+const parseJson = (v) => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; } };
+const SYNC = [
+  {
+    key: 'transactions', table: 'gera_saku_transactions',
+    toRow: (t) => ({ id: t.id, created_at: iso(t.date), cashier: t.cashier, items: t.items, total: t.total, method: t.method, shift_id: t.shiftId, voided: t.voided, void_reason: t.voidReason }),
+    fromRow: (r) => ({ id: str(r.id), date: iso(r.created_at), cashier: str(r.cashier), items: arr(parseJson(r.items)), total: num(r.total), method: str(r.method, 'Tunai'), shiftId: str(r.shift_id), voided: r.voided === true, voidReason: str(r.void_reason) }),
+  },
+  {
+    key: 'cashflow', table: 'gera_saku_cashflow',
+    toRow: (c) => ({ id: c.id, created_at: iso(c.date), type: c.type, amount: c.amount, hpp: c.hpp, note: c.note, method: c.method, source: c.source, ref_id: c.refId }),
+    fromRow: (r) => ({ id: str(r.id), date: iso(r.created_at), type: r.type === 'out' ? 'out' : 'in', amount: num(r.amount), hpp: num(r.hpp), note: str(r.note), method: str(r.method, 'Tunai'), source: str(r.source, 'manual'), refId: str(r.ref_id) }),
+  },
+  {
+    key: 'logs', table: 'gera_saku_logs',
+    toRow: (l) => ({ id: l.id, created_at: iso(l.date), cashier: l.cashier, action: l.action, item: l.item, amount: l.amount, reason: l.reason }),
+    fromRow: (r) => ({ id: str(r.id), date: iso(r.created_at), cashier: str(r.cashier), action: str(r.action), item: str(r.item), amount: num(r.amount), reason: str(r.reason) }),
+  },
+];
+// Urutan kunci jsonb tidak dijaga Postgres, jadi bandingkan lewat bentuk kanonik
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon)}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`)}}` : JSON.stringify(v));
+// shortcut: hash 32-bit cukup untuk mendeteksi perubahan baris; tabrakan (sangat jarang) = satu perubahan tidak terkirim, naikkan ke hash lebih panjang bila perlu
+const h32 = (t) => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const sigCache = new WeakMap();
+const sigOf = (spec, row) => { let h = sigCache.get(row); if (h === undefined || h.spec !== spec) { h = { spec, v: h32(canon(spec.toRow(row))) }; sigCache.set(row, h); } return h.v; };
+const byNewest = (a, b) => new Date(b.date) - new Date(a.date);
+const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+const syncMapKey = (userId) => `gera_saku_sync_${userId}`;
+
+async function pullTable(s, spec) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const r = await sbFetch(`/rest/v1/${spec.table}?select=*&order=created_at.desc,id.asc&limit=1000&offset=${from}`, { token: s.token });
+    if (!r.ok) throw new Error(errText(r));
+    rows.push(...r.json);
+    if (r.json.length < 1000) break;
+  }
+  return rows.map(spec.fromRow);
+}
+/* Gabung data server ke data lokal. `known` = baris yang pernah tersinkron di perangkat ini. */
+function mergeRows(spec, local, server, known) {
+  const out = new Map(server.map((r) => [r.id, r]));
+  for (const l of local) {
+    if (out.has(l.id)) { if (known[l.id] !== undefined && known[l.id] !== sigOf(spec, l)) out.set(l.id, l); } // perubahan lokal belum terkirim menang
+    else if (known[l.id] === undefined) out.set(l.id, l); // belum pernah terkirim: pertahankan, nanti diunggah
+    // pernah tersinkron tapi sudah tidak ada di server: dihapus dari perangkat lain
+  }
+  return [...out.values()].sort(byNewest);
+}
+async function pushTable(s, spec, local, map) {
+  const ids = new Set(local.map((r) => r.id));
+  const up = local.filter((r) => map[r.id] !== sigOf(spec, r));
+  const del = Object.keys(map).filter((id) => !ids.has(id));
+  for (const part of chunks(up, 200)) {
+    const r = await sbFetch(`/rest/v1/${spec.table}?on_conflict=store_id,id`, {
+      method: 'POST', token: s.token, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(part.map((row) => ({ store_id: s.userId, ...spec.toRow(row) }))),
+    });
+    if (!r.ok) throw new Error(errText(r));
+    part.forEach((row) => { map[row.id] = sigOf(spec, row); });
+  }
+  for (const part of chunks(del, 100)) {
+    const list = part.map((id) => `"${id.replace(/"/g, '\\"')}"`).join(',');
+    const r = await sbFetch(`/rest/v1/${spec.table}?store_id=eq.${s.userId}&id=in.(${encodeURIComponent(list)})`, { method: 'DELETE', token: s.token, headers: { Prefer: 'return=minimal' } });
+    if (!r.ok) throw new Error(errText(r));
+    part.forEach((id) => { delete map[id]; });
+  }
+}
 
 /* ───────────────────────── Keamanan & monetisasi ───────────────────────── */
 function VoidModal({ request, onCancel }) {
@@ -1589,6 +1659,8 @@ function GeraSaku() {
   const [printJob, setPrintJob] = useState(null);
   const [, setTick] = useState(0);
   const { auth, data } = state;
+  const dataRef = useRef(data), authRef = useRef(auth), sync = useRef(null);
+  dataRef.current = data; authRef.current = auth;
   const isDemo = Boolean(auth?.demo);
   const account = isDemo ? 'demo' : auth?.username || '';
   const isPro = data ? proActive(data) : false;
@@ -1631,6 +1703,97 @@ function GeraSaku() {
     window.addEventListener('online', run);
     return () => { alive = false; window.removeEventListener('online', run); };
   }, [syncKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Sinkron transaksi / arus kas / log antar perangkat. Mode Demo tidak punya userId, jadi tidak pernah ikut. */
+  const storeId = SB_READY && !isDemo && auth?.token ? auth.userId || '' : '';
+  useEffect(() => {
+    if (!storeId) return undefined;
+    const st = { alive: true, ready: false, busy: false, again: false, map: { transactions: {}, cashflow: {}, logs: {}, ...readJson(syncMapKey(storeId), {}) } };
+    sync.current = st;
+    const saveMap = () => { try { localStorage.setItem(syncMapKey(storeId), JSON.stringify(st.map)); } catch { /* penyimpanan penuh */ } };
+    const session = async () => {
+      const cur = authRef.current;
+      const next = await freshSession(cur);
+      if (next !== cur && st.alive) setState((x) => (x.auth?.userId === next.userId ? { ...x, auth: next } : x));
+      return next;
+    };
+    const pull = async () => {
+      const s = await session();
+      const fetched = await Promise.all(SYNC.map((sp) => pullTable(s, sp)));
+      if (!st.alive) return;
+      const known = {};
+      SYNC.forEach((sp, i) => {
+        known[sp.key] = st.map[sp.key];
+        st.map[sp.key] = Object.fromEntries(fetched[i].map((r) => [r.id, sigOf(sp, r)]));
+      });
+      const merge = (d) => { const next = { ...d }; SYNC.forEach((sp, i) => { next[sp.key] = mergeRows(sp, d[sp.key], fetched[i], known[sp.key]); }); return next; };
+      const base = dataRef.current, merged = base && merge(base);
+      if (!merged) return;
+      dataRef.current = merged; // push berikutnya harus melihat hasil gabungan, bukan data sebelum digabung
+      update((d) => (d === base ? merged : merge(d)));
+      saveMap();
+    };
+    const push = async () => {
+      if (!st.ready) return;
+      if (st.busy) { st.again = true; return; }
+      st.busy = true;
+      try {
+        do {
+          st.again = false;
+          const s = await session();
+          if (!st.alive || !dataRef.current) return;
+          for (const sp of SYNC) await pushTable(s, sp, dataRef.current[sp.key], st.map[sp.key]);
+          saveMap();
+        } while (st.again && st.alive);
+      } catch { /* offline: dicoba lagi saat ada perubahan, layar aktif, atau online */ } finally { st.busy = false; }
+    };
+    let inflight = null;
+    const refresh = () => {
+      inflight ||= (async () => { try { await pull(); st.ready = true; await push(); } catch { /* offline */ } finally { inflight = null; } })();
+      return inflight;
+    };
+    st.push = push;
+
+    const onEvent = (sp) => (p) => {
+      if (!st.alive) return;
+      const m = st.map[sp.key];
+      if (p.eventType === 'DELETE') {
+        const id = p.old?.id;
+        if (id === undefined || !(id in m)) return; // hanya baris yang kita kenal
+        delete m[id]; saveMap();
+        update((d) => ({ ...d, [sp.key]: d[sp.key].filter((r) => r.id !== id) }));
+        return;
+      }
+      const row = sp.fromRow(p.new || {});
+      if (!row.id || m[row.id] === sigOf(sp, row)) return; // gema dari perubahan sendiri
+      m[row.id] = sigOf(sp, row); saveMap();
+      update((d) => ({ ...d, [sp.key]: [row, ...d[sp.key].filter((r) => r.id !== row.id)].sort(byNewest) }));
+    };
+    const rt = new RealtimeClient(`${SB_URL.replace(/^http/, 'ws')}/realtime/v1`, { params: { apikey: SB_KEY } });
+    // Token akun harus terpasang SEBELUM join, kalau tidak Realtime menganggap anon dan RLS menyembunyikan semua baris
+    const setToken = async () => { let token = authRef.current?.token; try { token = (await session()).token; } catch { /* offline */ } if (token) await rt.setAuth(token); };
+    const channel = rt.channel(`gera-saku-${storeId}`);
+    SYNC.forEach((sp) => channel.on('postgres_changes', { event: '*', schema: 'public', table: sp.table, filter: `store_id=eq.${storeId}` }, onEvent(sp)));
+    setToken().then(() => { if (st.alive) channel.subscribe((status) => { if (status === 'SUBSCRIBED') refresh(); }); }); // sambung/sambung ulang = ambil ulang agar tidak ada yang terlewat
+    refresh();
+    const tokenTimer = setInterval(() => setToken(), 20 * 60 * 1000); // JWT Supabase berlaku 1 jam
+    const wake = () => { if (document.visibilityState === 'visible') { setToken(); refresh(); } };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    return () => {
+      st.alive = false; sync.current = null; clearInterval(tokenTimer);
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('online', wake);
+      rt.removeChannel(channel); rt.disconnect();
+    };
+  }, [storeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Kirim perubahan lokal (transaksi baru, void, hapus) ke server
+  useEffect(() => {
+    const st = sync.current;
+    if (!st?.ready) return undefined;
+    const t = setTimeout(st.push, 400);
+    return () => clearTimeout(t);
+  }, [data?.transactions, data?.cashflow, data?.logs]);
 
   /* Mengembalikan pesan error, atau '' jika berhasil */
   const activate = async (input) => {
