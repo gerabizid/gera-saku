@@ -20,7 +20,7 @@ const dataKey = (username) => `gera_saku_data_${username}`;
 const ADMIN_WA = '628111303098';
 const DEV_PIN = import.meta.env.VITE_DEV_PIN || '130398';
 const SECRET_SALT = import.meta.env.VITE_SECRET_SALT || 'PROJECT_GERA_2026_SECRET';
-const PRICE = 'Rp 9.800';
+const PROMO_TOTAL = 100, PRICE_PROMO = 'Rp 9.800', PRICE_NORMAL = 'Rp 29.000';
 const DAY = 86400000;
 const FREE_CATEGORIES = 2;
 const FREE_PRODUCTS = 5;
@@ -593,13 +593,32 @@ function PinModal({ onClose, onSuccess }) {
   );
 }
 
-const renewMessage = (account, business) => `Halo Admin Gera Saku, saya mau aktivasi / perpanjang Juragan Pro (${PRICE}/bulan) untuk Username: ${account} — Usaha: ${business}`;
+/* Sisa kuota promo dari server (fungsi gera_saku_promo_left). null = belum/tidak tersedia -> tidak menjanjikan harga apa pun */
+let promoCache = { at: 0, left: null };
+function usePromoLeft() {
+  const [left, setLeft] = useState(promoCache.left);
+  useEffect(() => {
+    if (!SB_READY || Date.now() - promoCache.at < 600000) return undefined; // cache 10 menit: hemat query
+    let alive = true;
+    sbFetch('/rest/v1/rpc/gera_saku_promo_left', { method: 'POST', body: '{}' }).then((r) => {
+      const n = Number(r.json);
+      if (!r.ok || r.json === null || !Number.isFinite(n)) return;
+      promoCache = { at: Date.now(), left: Math.min(PROMO_TOTAL, Math.max(0, n)) };
+      if (alive) setLeft(promoCache.left);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  return left;
+}
+const priceOf = (left) => (left == null ? '' : left > 0 ? PRICE_PROMO : PRICE_NORMAL);
+const renewMessage = (account, business, left) => `Halo Admin Gera Saku, saya mau aktivasi / perpanjang Juragan Pro ${left == null ? '(mohon info harga terbaru)' : `(${left > 0 ? 'promo ' : ''}${priceOf(left)}/bulan)`} untuk Username: ${account} — Usaha: ${business}`;
 
 function UpgradeModal({ onClose }) {
   const { data, account, activate } = useApp();
   const [key, setKey] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const left = usePromoLeft();
   const submit = async () => {
     setBusy(true);
     const problem = await activate(key);
@@ -609,15 +628,20 @@ function UpgradeModal({ onClose }) {
   return (
     <Modal title="Upgrade Juragan Pro" onClose={onClose} z="z-50">
       <div className="rounded-xl border border-[var(--line)] bg-[var(--bg)] p-4">
-        <p className="text-sm font-semibold text-[var(--muted)]">Juragan Pro</p>
-        <p className="text-2xl font-bold tracking-tight tabular-nums">{PRICE} <span className="text-sm">/ Bulan (30 Hari)</span></p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm font-semibold text-[var(--muted)]">Juragan Pro</p>
+          {left != null && <span className="rounded-md bg-[var(--text)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--card)]">{left > 0 ? `Promo ${PROMO_TOTAL} Toko · sisa ${left}` : `Kuota promo ${PROMO_TOTAL} toko penuh`}</span>}
+        </div>
+        {left == null
+          ? <p className="text-sm font-semibold">Harga terbaru dikonfirmasi lewat WhatsApp</p>
+          : <p className="text-2xl font-bold tracking-tight tabular-nums">{priceOf(left)} <span className="text-sm">/ Bulan (30 Hari)</span></p>}
       </div>
       <ul className="space-y-1 text-sm">
         {['Kategori & menu tanpa batas', 'Foto QRIS toko di kasir', 'Foto produk', 'Export Excel & cetak laporan PDF', 'Tagih piutang 1-klik via WA', 'Simulasi harga aplikasi online', 'Progress BEP harian', 'Logo usaha, salam struk, warna tema & tanpa watermark'].map((x) => (
           <li key={x} className="flex items-center gap-2"><Check size={14} />{x}</li>
         ))}
       </ul>
-      <Btn className="w-full !py-3.5" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName))}><MessageCircle size={16} />Aktivasi / Perpanjang via WhatsApp</Btn>
+      <Btn className="w-full !py-3.5" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName, left))}><MessageCircle size={16} />Aktivasi / Perpanjang via WhatsApp</Btn>
       <Field label="Masukkan License Key (GERAPRO-...)"><Input value={key} onChange={(e) => { setKey(e.target.value); setError(''); }} placeholder="GERAPRO-YYMM-XXXX-XXXX" /></Field>
       {error && <p className="text-sm text-red-500">{error}</p>}
       <Btn variant="ghost" className="w-full" disabled={busy || !key.trim()} onClick={submit}>{busy ? 'Memeriksa…' : 'Aktifkan'}</Btn>
@@ -1484,6 +1508,7 @@ function HppTab() {
 /* ───────────────────────── Tab 5: Profil ───────────────────────── */
 function ProfilTab() {
   const { data, update, toast, requirePro, isPro, account, isDemo, lock, logout, wipe, syncProfile, openUpgrade } = useApp();
+  const promoLeft = usePromoLeft();
   const [p, setP] = useState(data.profile);
   const [pin, setPin] = useState('');
   const [wiping, setWiping] = useState(false);
@@ -1525,7 +1550,7 @@ function ProfilTab() {
             <p className="text-xs text-[var(--muted)]">{isPro ? (data.proExpiresAt && daysLeft(data) ? `Juragan Pro · sisa ${daysLeft(data)} hari (s/d ${fmtDay(data.proExpiresAt)})` : 'Juragan Pro') : 'Paket Free'}</p></div>
           {isPro && <span className="rounded-full bg-amber-400 px-2 py-1 text-[10px] font-bold text-slate-900">PRO</span>}
         </div>
-        <Btn className="w-full" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName))}><MessageCircle size={16} />{isPro ? 'Perpanjang' : 'Aktivasi'} via WA</Btn>
+        <Btn className="w-full" onClick={() => openWa(ADMIN_WA, renewMessage(account, data.profile.businessName, promoLeft))}><MessageCircle size={16} />{isPro ? 'Perpanjang' : 'Aktivasi'} via WA</Btn>
         <Btn variant="ghost" className="w-full" onClick={openUpgrade}>{isPro ? 'Masukkan License Key' : 'Lihat Juragan Pro'}</Btn>
         <Btn variant="ghost" className="w-full" onClick={lock}><Lock size={16} />Kunci Layar ke Mode Kasir</Btn>
       </div>
