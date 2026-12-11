@@ -226,7 +226,7 @@ function loadData(key) {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
-    if (key === KEY_DEMO && (isV1(parsed) || !arr(parsed.products)[0]?.ingredients)) return demoData(); // demo lama dibuat ulang
+    if (key === KEY_DEMO && (isV1(parsed) || !arr(parsed.products)[0]?.ingredients || !arr(parsed.transactions).some((t) => t.id === 'demoV'))) return demoData(); // demo lama dibuat ulang
     return migrate(parsed);
   } catch { localStorage.setItem(key + '_corrupt', raw); return null; } // jangan buang data rusak
 }
@@ -256,6 +256,21 @@ function demoData() {
   d.receivables = [{ id: 'r1', date: ago(2), name: 'Pak Budi', whatsapp: '081200000001', amount: 120000, hpp: 50000, note: 'Pesanan rapat', paid: false, invoiceId: '' }];
   d.logs = [{ id: 'l1', date: ago(1), cashier: 'Sari', action: 'Kurangi item', item: 'Americano x1', amount: 15000, reason: 'Salah Input Kasir' }];
   d.target = { fixedCost: 3000000, capital: 15000000, workDays: 26, planPortions: 30 };
+  /* Kelengkapan untuk dokumentasi/screenshot: semua fitur terisi. Demo punya kunci sendiri, tidak menyentuh data toko asli. */
+  d.proExpiresAt = ago(-20); // Pro aktif agar logo & branding invoice tampil
+  d.customBranding.logo = '/logo.png'; // logo asli di public/
+  d.customBranding.invoiceNote = 'Pembayaran via transfer BCA. Terima kasih atas kepercayaannya!';
+  const p6 = d.products[0];
+  d.transactions.push({ id: 'demoV', date: ago(0, 9), cashier: 'Sari', items: [{ id: 'demoVi', productId: p6.id, name: p6.name, qty: 2, price: p6.price, hpp: p6.hpp }], total: p6.price * 2, method: 'Tunai', shiftId: '', voided: true, voidReason: 'Pelanggan batal pesan' });
+  d.logs.unshift({ id: 'l2', date: ago(0, 9), cashier: 'Sari', action: 'Void transaksi', item: `${p6.name} x2`, amount: p6.price * 2, reason: 'Pelanggan batal pesan' });
+  d.cashflow.push({ id: 'cfg', date: ago(1, 8), type: 'out', amount: 180000, hpp: 0, note: 'Belanja susu & roti', method: 'Transfer', source: 'manual', refId: '' });
+  d.cashflow.push({ id: 'cfl', date: ago(3, 18), type: 'out', amount: 250000, hpp: 0, note: 'Listrik & air', method: 'Tunai', source: 'manual', refId: '' });
+  d.receivables.push({ id: 'r2', date: ago(6), name: 'Bu Rina', whatsapp: '081200000002', amount: 85000, hpp: 32000, note: 'Kasbon catering arisan', paid: false, invoiceId: '' });
+  d.invoices = [
+    { id: 'inv1', number: 'INV-DEMO-001', date: ago(2), customer: 'Pak Budi', whatsapp: '081200000001', items: [{ id: 'ii1', productId: 'p1', name: 'Kopi Susu Gera', qty: 5, price: 18000, hpp: 7000 }, { id: 'ii2', productId: 'p4', name: 'Toast Coklat Keju', qty: 2, price: 20000, hpp: 9000 }], total: 130000, paid: false, note: 'Pesanan rapat', dp: 50000, quote: false },
+    { id: 'inv2', number: 'INV-DEMO-002', date: ago(5), customer: 'Bu Rina', whatsapp: '081200000002', items: [{ id: 'ii3', productId: 'p5', name: 'Toast Telur Smoked Beef', qty: 3, price: 28000, hpp: 12000 }], total: 84000, paid: true, note: '', dp: 0, quote: false },
+  ];
+  d.shiftHistory = [{ id: 'sh1', cashier: 'Sari', openingCash: 200000, openedAt: ago(1, 7), closedAt: ago(1, 21), cashSales: 142000, expected: 342000, counted: 342000, diff: 0 }];
   return d;
 }
 
@@ -1025,7 +1040,20 @@ function BerandaTab() {
 
 /* ───────────────────────── Tab 2: Saku ───────────────────────── */
 const PERIODS = { today: 'Hari ini', 7: '7 hari', 30: '30 hari', all: 'Semua' };
-const inPeriod = (date, p) => p === 'all' || (p === 'today' ? isToday(date) : Date.now() - new Date(date) <= Number(p) * 86400000);
+/* Periode bulanan dikodekan 'm:YYYY-MM' (waktu lokal) */
+const monthKey = (d) => { const x = new Date(d); return `m:${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
+const shiftMonth = (k, n) => { const [y, m] = k.slice(2).split('-').map(Number); return monthKey(new Date(y, m - 1 + n, 1)); };
+const monthName = (k) => { const [y, m] = k.slice(2).split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }); };
+const periodName = (p) => (p.startsWith('m:') ? monthName(p) : PERIODS[p]);
+/* Bulan Ini, Bulan Lalu, lalu bulan lain yang punya data (terbaru dulu) */
+const monthOptions = (data) => {
+  const now = monthKey(Date.now()), last = shiftMonth(now, -1);
+  const seen = new Set([...data.cashflow, ...data.logs].map((x) => monthKey(x.date)));
+  return [now, last, ...[...seen].filter((k) => k !== now && k !== last).sort().reverse()];
+};
+const monthLabel = (k) => (k === monthKey(Date.now()) ? 'Bulan Ini' : k === shiftMonth(monthKey(Date.now()), -1) ? 'Bulan Lalu' : monthName(k).replace(/^(\S{3})\S*/, '$1'));
+const inPeriod = (date, p) => p === 'all' || (p.startsWith('m:') ? monthKey(date) === p : p === 'today' ? isToday(date) : Date.now() - new Date(date) <= Number(p) * 86400000);
+const fmtFull = (d) => new Date(d).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 function PagedList({ title, items, period, render, emptyHint }) {
   const { requirePro, isPro } = useApp();
@@ -1066,17 +1094,18 @@ const settle = (d, r, method) => ({
   invoices: d.invoices.map((x) => (x.id === r.invoiceId ? { ...x, paid: true } : x)),
   cashflow: [{ id: uid(), date: new Date().toISOString(), type: 'in', amount: r.amount, hpp: r.hpp || 0, note: `Pelunasan ${r.name}`, method, source: r.invoiceId ? 'invoice' : 'piutang', refId: r.invoiceId || r.id }, ...d.cashflow],
 });
-const todayStats = (data) => {
-  const rows = data.cashflow.filter((c) => isToday(c.date));
+const statsOf = (rows) => {
   const omzet = rows.filter((c) => c.type === 'in' && c.source !== 'manual').reduce((s, c) => s + c.amount, 0);
   const hpp = rows.filter((c) => c.type === 'in').reduce((s, c) => s + c.hpp, 0);
   const out = rows.filter((c) => c.type === 'out').reduce((s, c) => s + c.amount, 0);
-  return { omzet, profit: omzet - hpp - out };
+  return { omzet, profit: omzet - hpp - out, net: rows.reduce((s, c) => s + (c.type === 'in' ? c.amount : -c.amount), 0) };
 };
+const todayStats = (data) => statsOf(data.cashflow.filter((c) => isToday(c.date)));
 
 function SakuTab() {
   const { data, update, requirePro, print, toast, isPro, intent, setIntent } = useApp();
   const [period, setPeriod] = useState('all');
+  const [pick, setPick] = useState(null); // 'csv' | 'pdf': dialog pilih periode laporan
   const [modal, setModal] = useState(intent === 'expense' ? 'cash' : null);
   const [f, setF] = useState({ type: 'out', amount: '', note: '', method: 'Tunai', name: '', whatsapp: '' });
   useEffect(() => { if (intent) setIntent(''); }, [intent]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1094,25 +1123,33 @@ function SakuTab() {
     else update((d) => ({ ...d, receivables: [{ ...base, name: f.name.trim(), whatsapp: f.whatsapp, note: f.note, paid: false, invoiceId: '' }, ...d.receivables] }));
     setModal(null); toast('Tersimpan');
   };
-  const exportCsv = () => {
+  /* Ekspor memakai periode pilihan di dialog (p), terpisah dari filter layar */
+  const exportCsv = (p) => {
+    const r = data.cashflow.filter((c) => inPeriod(c.date, p)), lg = data.logs.filter((l) => inPeriod(l.date, p));
     const lines = [
-      ['ARUS KAS'], ['Waktu', 'Tipe', 'Keterangan', 'Metode', 'Nominal'], ...rows.map((c) => [fmtDate(c.date), c.type === 'in' ? 'Masuk' : 'Keluar', c.note, c.method, c.amount]),
-      [], ['LOG VOID'], ['Waktu', 'Kasir', 'Aksi', 'Item', 'Nominal', 'Alasan'], ...logs.map((l) => [fmtDate(l.date), l.cashier, l.action, l.item, l.amount, l.reason]),
-      [], ['PIUTANG BELUM LUNAS'], ['Nama', 'Nominal', 'Catatan'], ...unpaid.map((r) => [r.name, r.amount, r.note]),
+      [`Laporan Gera Saku - ${periodName(p)}`, data.profile.businessName],
+      [], ['ARUS KAS'], ['Waktu', 'Tipe', 'Keterangan', 'Metode', 'Nominal'], ...r.map((c) => [fmtFull(c.date), c.type === 'in' ? 'Masuk' : 'Keluar', c.note, c.method, c.amount]),
+      [], ['LOG VOID'], ['Waktu', 'Kasir', 'Aksi', 'Item', 'Nominal', 'Alasan'], ...lg.map((l) => [fmtFull(l.date), l.cashier, l.action, l.item, l.amount, l.reason]),
+      [], ['PIUTANG BELUM LUNAS (per hari ini)'], ['Nama', 'Nominal', 'Catatan'], ...unpaid.map((x) => [x.name, x.amount, x.note]),
     ];
-    download(`laporan-${dayKey(Date.now())}.csv`, '﻿' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+    const tag = p === 'all' ? `semua-${dayKey(Date.now())}` : p.slice(2);
+    download(`laporan-gera-saku-${tag}.csv`, '﻿' + lines.map((l) => l.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
   };
-  const printReport = () => print(
-    <div>
-      <DocHeader data={data} title={`LAPORAN KEUANGAN (${PERIODS[period]})`} />
-      <Table head={['Saldo Bersih', 'Omzet Hari Ini', 'Laba Riil Hari Ini', 'Total Piutang']} rows={[[rp(balance), rp(omzet), rp(profit), rp(debt)]]} />
-      <b>Arus Kas</b>
-      <Table head={['Waktu', 'Keterangan', 'Metode', 'Masuk', 'Keluar']} rows={rows.map((c) => [fmtDate(c.date), c.note, c.method, c.type === 'in' ? rp(c.amount) : '', c.type === 'out' ? rp(c.amount) : ''])} />
-      <b>Log Void</b>
-      <Table head={['Waktu', 'Kasir', 'Item', 'Nominal', 'Alasan']} rows={logs.map((l) => [fmtDate(l.date), l.cashier, `${l.action}: ${l.item}`, rp(l.amount), l.reason])} />
-      <Watermark data={data} />
-    </div>
-  );
+  const printReport = (p) => {
+    const r = data.cashflow.filter((c) => inPeriod(c.date, p)), lg = data.logs.filter((l) => inPeriod(l.date, p)), st = statsOf(r);
+    print(
+      <div>
+        <DocHeader data={data} title={`LAPORAN KEUANGAN${p === 'all' ? ' (SEMUA)' : ` — ${periodName(p).toUpperCase()}`}`} />
+        <Table head={['Kas Bersih Periode', 'Omzet', 'Laba Riil', 'Piutang (saat ini)']} rows={[[rp(st.net), rp(st.omzet), rp(st.profit), rp(debt)]]} />
+        <b>Arus Kas</b>
+        <Table head={['Waktu', 'Keterangan', 'Metode', 'Masuk', 'Keluar']} rows={r.map((c) => [fmtFull(c.date), c.note, c.method, c.type === 'in' ? rp(c.amount) : '', c.type === 'out' ? rp(c.amount) : ''])} />
+        <b>Log Void</b>
+        <Table head={['Waktu', 'Kasir', 'Item', 'Nominal', 'Alasan']} rows={lg.map((l) => [fmtFull(l.date), l.cashier, `${l.action}: ${l.item}`, rp(l.amount), l.reason])} />
+        <Watermark data={data} />
+      </div>
+    );
+  };
+  const runExport = (p) => { const k = pick; setPick(null); requirePro(() => (k === 'csv' ? exportCsv(p) : printReport(p))); };
 
   return (
     <div className="space-y-4 lg:grid lg:grid-cols-3 lg:items-start lg:gap-4 lg:space-y-0">
@@ -1124,8 +1161,8 @@ function SakuTab() {
       <div className="grid grid-cols-2 gap-2 lg:col-span-3 lg:grid-cols-4">
         <Btn onClick={() => open('cash')}><Plus size={14} />Catat Kas</Btn>
         <Btn variant="ghost" onClick={() => open('debt')}><Plus size={14} />Catat Piutang</Btn>
-        <Btn variant="ghost" onClick={() => requirePro(exportCsv)}><Download size={14} />Excel (.CSV){!isPro && <ProBadge />}</Btn>
-        <Btn variant="ghost" onClick={() => requirePro(printReport)}><Printer size={14} />PDF{!isPro && <ProBadge />}</Btn>
+        <Btn variant="ghost" onClick={() => setPick('csv')}><Download size={14} />Excel (.CSV){!isPro && <ProBadge />}</Btn>
+        <Btn variant="ghost" onClick={() => setPick('pdf')}><Printer size={14} />PDF{!isPro && <ProBadge />}</Btn>
       </div>
 
       <section className="space-y-2 lg:col-start-3 lg:row-start-3">
@@ -1146,6 +1183,10 @@ function SakuTab() {
       <div className="space-y-4 lg:col-span-2 lg:col-start-1 lg:row-start-3">
       <div className="flex gap-1">
         {['today', '7', '30', 'all'].map((p) => <button type="button" key={p} onClick={() => setPeriod(p)} className={`flex-1 rounded-xl border border-[var(--line)] py-1.5 text-xs font-semibold ${period === p ? 'bg-[var(--text)] text-[var(--card)]' : ''}`}>{PERIODS[p]}</button>)}
+        <select aria-label="Pilih bulan" value={period.startsWith('m:') ? period : ''} onChange={(e) => e.target.value && setPeriod(e.target.value)} className={`min-w-0 flex-1 appearance-none rounded-xl border border-[var(--line)] bg-[var(--card)] px-1 py-1.5 text-center text-xs font-semibold ${period.startsWith('m:') ? '!bg-[var(--text)] !text-[var(--card)]' : ''}`}>
+          <option value="" disabled>Bulan…</option>
+          {monthOptions(data).map((k) => <option key={k} value={k}>{monthLabel(k)}</option>)}
+        </select>
       </div>
       <PagedList key={'k' + period} title="Riwayat Arus Kas" items={data.cashflow} period={period} emptyHint="Penjualan & kas manual muncul di sini." render={(c) => (
         <div key={c.id} className={`${cardCls} flex justify-between gap-2 text-xs`}>
@@ -1162,6 +1203,15 @@ function SakuTab() {
       )} />
       </div>
 
+      {pick && (
+        <Modal title={pick === 'csv' ? 'Ekspor Excel (.CSV)' : 'Cetak Laporan PDF'} onClose={() => setPick(null)}>
+          <p className="text-xs text-[var(--muted)]">Pilih periode laporan.</p>
+          <div className="grid grid-cols-2 gap-2">
+            {monthOptions(data).map((k) => <Btn key={k} variant={k === monthKey(Date.now()) ? 'primary' : 'ghost'} className="!py-2 !text-xs" onClick={() => runExport(k)}>{monthLabel(k)}</Btn>)}
+            <Btn variant="ghost" className="!py-2 !text-xs" onClick={() => runExport('all')}>Semua Data</Btn>
+          </div>
+        </Modal>
+      )}
       {modal && (
         <Modal title={modal === 'cash' ? 'Catat Kas' : 'Catat Piutang'} onClose={() => setModal(null)}>
           {modal === 'cash' ? (
