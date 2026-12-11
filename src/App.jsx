@@ -442,11 +442,15 @@ function Table({ head, rows }) {
     </table>
   );
 }
+/* Diskon tidak disimpan terpisah: total transaksi sudah final, selisih terhadap harga item = diskon (ikut tersinkron tanpa kolom baru) */
+const subtotalOf = (t) => t.items.reduce((s, i) => s + i.qty * i.price, 0);
+const discountOf = (t) => Math.max(0, subtotalOf(t) - t.total);
 const Receipt = ({ data, trx }) => (
   <div style={{ maxWidth: 300, margin: '0 auto' }}>
     <DocHeader data={data} title="STRUK PEMBAYARAN" />
     <div>{fmtDate(trx.date)} · Kasir: {trx.cashier}</div>
     <Table head={['Item', 'Qty', 'Total']} rows={trx.items.map((i) => [i.name, i.qty, rp(i.qty * i.price)])} />
+    {discountOf(trx) > 0 && <><div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Subtotal</span><span>{rp(subtotalOf(trx))}</span></div><div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Diskon</span><span>-{rp(discountOf(trx))}</span></div></>}
     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800 }}><span>TOTAL ({trx.method})</span><span>{rp(trx.total)}</span></div>
     <div style={{ textAlign: 'center', marginTop: 12 }}>{proActive(data) ? data.customBranding.receiptGreeting : 'Terima kasih sudah belanja!'}</div>
     <Watermark data={data} />
@@ -782,7 +786,7 @@ function SecretTag({ onUnlock }) {
 }
 
 /* ───────────────────────── Layar penuh: Mode Kasir ───────────────────────── */
-const receiptText = (data, t) => `*${data.profile.businessName}*\n${fmtDate(t.date)} · Kasir ${t.cashier}\n${t.items.map((i) => `${i.qty}x ${i.name} ${rp(i.qty * i.price)}`).join('\n')}\nTotal: ${rp(t.total)} (${t.method})\n${proActive(data) ? data.customBranding.receiptGreeting : `Terima kasih sudah belanja!\n_${WATERMARK}_`}`;
+const receiptText = (data, t) => `*${data.profile.businessName}*\n${fmtDate(t.date)} · Kasir ${t.cashier}\n${t.items.map((i) => `${i.qty}x ${i.name} ${rp(i.qty * i.price)}`).join('\n')}${discountOf(t) > 0 ? `\nSubtotal: ${rp(subtotalOf(t))}\nDiskon: -${rp(discountOf(t))}` : ''}\nTotal: ${rp(t.total)} (${t.method})\n${proActive(data) ? data.customBranding.receiptGreeting : `Terima kasih sudah belanja!\n_${WATERMARK}_`}`;
 
 function KasirScreen({ onBack, startRecap }) {
   const { data, update, toast, askVoid, requirePro, print, isPro } = useApp();
@@ -794,8 +798,10 @@ function KasirScreen({ onBack, startRecap }) {
   const [receipt, setReceipt] = useState(null);
   const [closing, setClosing] = useState(Boolean(startRecap && data.shift && !data.cart.length));
   const [counted, setCounted] = useState('');
+  const [disc, setDisc] = useState({ mode: 'rp', v: '' }); // diskon manual keranjang (belum disimpan sampai bayar)
   const [form, setForm] = useState({ cashier: '', opening: '' });
   const { shift, cart } = data;
+  useEffect(() => { if (!cart.length) setDisc((x) => (x.v ? { ...x, v: '' } : x)); }, [cart.length]);
   const back = <button type="button" onClick={onBack} className="flex min-h-11 items-center gap-1 text-sm font-bold"><ChevronLeft size={18} />Beranda</button>;
 
   if (!shift) {
@@ -818,7 +824,11 @@ function KasirScreen({ onBack, startRecap }) {
   const products = isPro ? data.products : data.products.slice(0, FREE_PRODUCTS);
   const lockedCount = data.products.length - products.length;
   const shown = products.filter((p) => cat === 'all' || p.categoryId === cat);
-  const total = cart.reduce((s, i) => s + i.qty * i.price, 0);
+  const subtotal = cart.reduce((s, i) => s + i.qty * i.price, 0);
+  /* diskon dibatasi 0..subtotal, jadi total akhir tidak pernah negatif */
+  const pctVal = Math.min(100, num(disc.v));
+  const discount = Math.min(subtotal, disc.mode === 'pct' ? Math.round((subtotal * pctVal) / 100) : num(disc.v));
+  const total = subtotal - discount;
   const count = cart.reduce((s, i) => s + i.qty, 0);
   const shiftTrx = data.transactions.filter((t) => t.shiftId === shift.id);
   const cashSales = shiftTrx.filter((t) => !t.voided && t.method === 'Tunai').reduce((s, t) => s + t.total, 0);
@@ -837,7 +847,7 @@ function KasirScreen({ onBack, startRecap }) {
       ...d, cart: d.cart.map((i) => (i.id === item.id ? { ...i, qty: i.qty - qty } : i)).filter((i) => i.qty > 0),
     }));
   };
-  const resetCart = () => askVoid({ action: 'Reset keranjang', item: cart.map((i) => `${i.name} x${i.qty}`).join(', '), amount: total }, (d) => ({ ...d, cart: [] }));
+  const resetCart = () => askVoid({ action: 'Reset keranjang', item: cart.map((i) => `${i.name} x${i.qty}`).join(', '), amount: subtotal }, (d) => ({ ...d, cart: [] }));
   const voidTrx = (t) => askVoid({ action: 'Void transaksi', item: t.items.map((i) => `${i.name} x${i.qty}`).join(', '), amount: t.total }, (d, reason) => ({
     ...d,
     transactions: d.transactions.map((x) => (x.id === t.id ? { ...x, voided: true, voidReason: reason } : x)),
@@ -849,9 +859,9 @@ function KasirScreen({ onBack, startRecap }) {
     update((d) => ({
       ...d, cart: [],
       transactions: [trx, ...d.transactions],
-      cashflow: [{ id: uid(), date: trx.date, type: 'in', amount: total, hpp: cart.reduce((s, i) => s + i.qty * i.hpp, 0), note: `Penjualan: ${cart.map((i) => `${i.name} x${i.qty}`).join(', ')}`, method, source: 'pos', refId: trx.id }, ...d.cashflow],
+      cashflow: [{ id: uid(), date: trx.date, type: 'in', amount: total, hpp: cart.reduce((s, i) => s + i.qty * i.hpp, 0), note: `Penjualan: ${cart.map((i) => `${i.name} x${i.qty}`).join(', ')}${discount > 0 ? ` (diskon ${rp(discount)} dari ${rp(subtotal)})` : ''}`, method, source: 'pos', refId: trx.id }, ...d.cashflow],
     }));
-    setPay(null); setCartOpen(false); setReceived(''); setReceipt(trx);
+    setPay(null); setCartOpen(false); setReceived(''); setDisc({ mode: disc.mode, v: '' }); setReceipt(trx);
   };
   const closeShift = () => {
     // Rekap WA hanya angka omzet; modal & selisih cukup tercatat di aplikasi
@@ -875,6 +885,19 @@ function KasirScreen({ onBack, startRecap }) {
               <button type="button" aria-label="Hapus" onClick={() => reduce(i, true)} className="p-1.5 text-red-500"><Trash2 size={16} /></button>
             </div>
           ))}
+          {cart.length > 0 && (
+            <div className="space-y-1.5 border-t border-[var(--line)] pt-2 text-sm">
+              <div className="flex justify-between tabular-nums text-[var(--muted)]"><span>Subtotal</span><span>{rp(subtotal)}</span></div>
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-xs font-semibold">Diskon</span>
+                <div className="flex shrink-0 overflow-hidden rounded-lg border border-[var(--line)] text-xs font-bold">
+                  {[['rp', 'Rp'], ['pct', '%']].map(([m, l]) => <button type="button" key={m} aria-pressed={disc.mode === m} onClick={() => setDisc({ mode: m, v: '' })} className={`min-h-9 px-3 ${disc.mode === m ? 'bg-[var(--text)] text-[var(--card)]' : ''}`}>{l}</button>)}
+                </div>
+                <Input aria-label="Nilai diskon" inputMode="numeric" placeholder="0" className="min-w-0 !py-1.5 text-right" value={disc.v} onChange={(e) => setDisc({ ...disc, v: e.target.value.replace(/\D/g, '').slice(0, disc.mode === 'pct' ? 3 : 9) })} />
+              </div>
+              {discount > 0 && <div className="flex justify-between tabular-nums text-emerald-600"><span>Potongan{disc.mode === 'pct' ? ` (${pctVal}%)` : ''}</span><span>-{rp(discount)}</span></div>}
+            </div>
+          )}
           <div className="flex justify-between border-t border-[var(--line)] pt-2 text-lg font-bold tabular-nums"><span>Total</span><span>{rp(total)}</span></div>
           <div className="grid grid-cols-3 gap-2">
             <Btn onClick={() => setPay('Tunai')}>Tunai</Btn>
@@ -933,6 +956,7 @@ function KasirScreen({ onBack, startRecap }) {
             <div key={t.id} className={`${cardCls} space-y-2 text-xs`}>
               <div className="flex justify-between gap-2"><b>{fmtDate(t.date)} · {t.method}</b><b className="tabular-nums">{rp(t.total)}</b></div>
               <p className="text-[var(--muted)]">{t.items.map((i) => `${i.name} x${i.qty}`).join(', ')}</p>
+              {discountOf(t) > 0 && <p className="text-emerald-600">Diskon -{rp(discountOf(t))} dari {rp(subtotalOf(t))}</p>}
               {t.voided ? <p className="text-red-500">VOID: {t.voidReason}</p> : (
                 <div className="grid grid-cols-2 gap-2">
                   <Btn variant="ghost" className="!text-xs" onClick={() => openWa('', receiptText(data, t))}><MessageCircle size={14} />Kirim Ulang Struk</Btn>
