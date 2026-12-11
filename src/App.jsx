@@ -329,6 +329,7 @@ async function serverActivate(s, key) {
   if (!r.ok) throw new Error(errText(r));
   return r.json; // tanggal kedaluwarsa, atau null jika kode ditolak
 }
+const HEALED = new Set(); // sekali per sesi aplikasi per akun
 const addDays = (current) => new Date(Math.max(Date.now(), new Date(current || 0).getTime()) + 30 * DAY).toISOString();
 
 /* ───────────────────────── File helpers ───────────────────────── */
@@ -1758,13 +1759,27 @@ function GeraSaku() {
       try {
         const session = await freshSession(auth);
         if (session !== auth && alive) setState((s) => ({ ...s, auth: session }));
-        for (const key of data.pendingKeys) {
-          await serverActivate(session, key);
-          if (alive) update((d) => ({ ...d, pendingKeys: d.pendingKeys.filter((k) => k !== key) }));
-        }
+        /* Baris profil harus ada dulu, kalau tidak kode tertunda gagal terus dan masa berlaku tetap null */
         let row = await fetchRow(session);
         if (!row) { await insertRow(session, data.profile); row = await fetchRow(session); }
-        if (alive && row?.is_pro && row.pro_expires_at) update((d) => ({ ...d, proExpiresAt: later(d.proExpiresAt, row.pro_expires_at) }));
+        let rejected = false;
+        for (const key of data.pendingKeys) {
+          if (!(await serverActivate(session, key))) rejected = true;
+          if (alive) update((d) => ({ ...d, pendingKeys: d.pendingKeys.filter((k) => k !== key) }));
+        }
+        if (data.pendingKeys.length) row = await fetchRow(session);
+        const serverDate = row?.is_pro && row.pro_expires_at ? row.pro_expires_at : '';
+        /* Kode ditolak server: Pro lokal tanpa dukungan server dibatalkan (data transaksi tidak disentuh) */
+        if (alive && rejected) update((d) => ({ ...d, proExpiresAt: serverDate }));
+        else if (alive && serverDate) update((d) => ({ ...d, proExpiresAt: later(d.proExpiresAt, serverDate) }));
+        /* Semua akun: Pro aktif di HP tetapi server kosong/habis (aktivasi lama) -> kirim ulang kode terakhir agar server mengisi 30 hari */
+        else if (alive && !serverDate && !HEALED.has(auth.userId) && proActive(data) && data.forcePro === undefined) {
+          HEALED.add(auth.userId);
+          for (const k of data.usedKeys.slice(-3).reverse()) {
+            const server = await serverActivate(session, k).catch(() => null);
+            if (server) { update((d) => ({ ...d, proExpiresAt: later(d.proExpiresAt, server) })); break; }
+          }
+        }
       } catch { /* offline: pakai data perangkat */ }
     };
     run();
@@ -1873,10 +1888,18 @@ function GeraSaku() {
     if (SB_READY) {
       try {
         const session = await freshSession(auth);
-        const server = await serverActivate(session, key);
+        let server;
+        try { server = await serverActivate(session, key); } catch (e) {
+          if (e instanceof TypeError) throw e;
+          await insertRow(session, data.profile); // baris profil belum ada (mis. daftar saat offline)
+          server = await serverActivate(session, key);
+        }
         if (!server) return 'License Key ditolak server (sudah dipakai)';
         expires = later(server, data.proExpiresAt);
-      } catch { pending = true; }
+      } catch (e) {
+        if (!(e instanceof TypeError)) return `Gagal menyimpan masa berlaku ke server: ${str(e.message).trim() || 'coba lagi'}`;
+        pending = true; // offline: dikirim otomatis saat online
+      }
     }
     update(({ forcePro, ...d }) => ({ ...d, proExpiresAt: expires, usedKeys: [...d.usedKeys, key], pendingKeys: pending ? [...d.pendingKeys, key] : d.pendingKeys }));
     toast(`Juragan Pro aktif sampai ${fmtDay(expires)} 🎉`);
