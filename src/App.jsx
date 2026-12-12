@@ -316,6 +316,17 @@ async function authSignIn(u, password) {
   if (!r.ok) throw new Error(r.status === 400 ? 'Username atau password salah' : `Gagal masuk: ${errText(r).trim()}`);
   return toSession(u, r.json);
 }
+/* Metrik penggunaan anonim (hanya penghitung, tanpa identitas). Fire-and-forget: tidak pernah memblokir atau melempar error.
+   Mode Demo, akun lokal tanpa server, dan perangkat offline tidak mengirim apa pun. */
+let metricAuth = null; // diisi komponen root agar helper ini bisa dipanggil dari mana saja
+function trackMetric(event, amount = 0, isDemo = false, session = metricAuth) {
+  if (isDemo || !SB_READY || !session || session.demo || !session.token) return; // Demo: berhenti sebelum menyentuh Supabase
+  try {
+    freshSession(session)
+      .then((s) => post('/rest/v1/rpc/track_gera_metric', { p_event: event, p_amount: Math.round(Number(amount) || 0) }, s.token))
+      .catch(() => {}); // offline/lambat: dilewati; shortcut: event yang terlewat tidak dikirim ulang
+  } catch { /* abaikan */ }
+}
 async function freshSession(s) {
   if (!s.refresh || s.expires - Date.now() > 60000) return s;
   const r = await post('/auth/v1/token?grant_type=refresh_token', { refresh_token: s.refresh });
@@ -1048,7 +1059,7 @@ function BranchTag({ shift }) {
 }
 
 function KasirScreen({ onBack, startRecap }) {
-  const { data, update, toast, askVoid, requirePro, print, isPro, branch, branches } = useApp();
+  const { data, update, toast, askVoid, requirePro, print, isPro, branch, branches, isDemo } = useApp();
   const [view, setView] = useState('sell');
   const [cat, setCat] = useState('all');
   const [cartOpen, setCartOpen] = useState(false);
@@ -1115,6 +1126,7 @@ function KasirScreen({ onBack, startRecap }) {
 
   const checkout = (method) => {
     const trx = { id: uid(), date: new Date().toISOString(), cashier: shift.cashier, items: cart, total, method, shiftId: shift.id, voided: false, voidReason: '' };
+    trackMetric('transaction', total, isDemo);
     update((d) => ({
       ...d, cart: [],
       transactions: [trx, ...d.transactions],
@@ -1629,7 +1641,7 @@ const Progress = ({ value, onClick }) => (
 const newIngredient = () => ({ id: uid(), name: '', buyPrice: '', buyQty: '', unit: 'gram', useQty: '' });
 
 function MenuForm({ initial, onClose }) {
-  const { data, update, toast, requirePro, isPro } = useApp();
+  const { data, update, toast, requirePro, isPro, isDemo } = useApp();
   const [form, setForm] = useState(() => ({
     ...initial,
     ingredients: initial.ingredients.length ? initial.ingredients : initial.hpp > 0
@@ -1641,6 +1653,7 @@ function MenuForm({ initial, onClose }) {
   const complete = form.ingredients.every((i) => i.name.trim() && num(i.buyQty) > 0 && num(i.useQty) > 0 && i.buyPrice !== '');
   const save = () => {
     const p = { id: form.id || uid(), name: form.name.trim(), categoryId: form.categoryId, hpp, price: pos(form.price), image: form.image, ingredients: form.ingredients.map(migrateIngredient) };
+    if (!form.id) trackMetric('product_added', 0, isDemo);
     update((d) => ({ ...d, products: form.id ? d.products.map((x) => (x.id === p.id ? p : x)) : [...d.products, p] }));
     toast('Menu tersimpan'); onClose();
   };
@@ -1676,7 +1689,7 @@ function MenuForm({ initial, onClose }) {
 }
 
 function MenuSegment() {
-  const { data, update, toast, requirePro, isPro } = useApp();
+  const { data, update, toast, requirePro, isPro, isDemo } = useApp();
   const [form, setForm] = useState(null);
   const [catForm, setCatForm] = useState(null);
   const [pct, setPct] = useState('10');
@@ -1711,7 +1724,7 @@ function MenuSegment() {
                     <p className="tabular-nums text-[var(--muted)]">HPP {rp(p.hpp)} · Jual {rp(p.price)} · Margin {p.price ? Math.round(((p.price - p.hpp) / p.price) * 100) : 0}%</p>
                   </div>
                   <button type="button" aria-label={`Edit menu ${p.name}`} onClick={() => setForm(p)}><Pencil size={16} /></button>
-                  <button type="button" aria-label={`Hapus menu ${p.name}`} className="text-red-500" onClick={() => window.confirm(`Hapus menu ${p.name}?`) && update((d) => ({ ...d, products: d.products.filter((x) => x.id !== p.id) }))}><Trash2 size={16} /></button>
+                  <button type="button" aria-label={`Hapus menu ${p.name}`} className="text-red-500" onClick={() => window.confirm(`Hapus menu ${p.name}?`) && (trackMetric('product_removed', 0, isDemo), update((d) => ({ ...d, products: d.products.filter((x) => x.id !== p.id) })))}><Trash2 size={16} /></button>
                 </div>
               ))}
               <div className="flex gap-1">
@@ -1936,6 +1949,7 @@ function Gate({ onDemo, onEnter, onSecret }) {
     if (SB_READY) {
       session = await authSignUp(u, f.password).catch((e) => { throw e instanceof TypeError ? new Error('Daftar akun butuh koneksi internet') : e; });
       await insertRow(session, profile).catch(() => false); // diulang otomatis saat aplikasi dibuka
+      trackMetric('store_registered', 0, false, session);
     } else if (readJson(KEY_ACCOUNTS, {})[u]) throw new Error(NAME_TAKEN);
     await rememberAccount(u, f.password);
     profile.pinHash = await pinHashOf(u, profile.ownerPin); profile.pinDirty = true; // terkirim ke server oleh efek sinkron
@@ -2053,6 +2067,7 @@ function GeraSaku() {
   const [printJob, setPrintJob] = useState(null);
   const [, setTick] = useState(0);
   const { auth, data, branch, branches } = state;
+  metricAuth = auth;
   const dataRef = useRef(data), authRef = useRef(auth), sync = useRef(null);
   dataRef.current = data; authRef.current = auth;
   const isDemo = Boolean(auth?.demo);
@@ -2396,6 +2411,7 @@ function GeraSaku() {
     ...info,
     apply: (reason) => {
       update((d) => ({ ...apply(d, reason), logs: [{ id: uid(), date: new Date().toISOString(), cashier: d.shift?.cashier || 'Owner', ...info, reason }, ...d.logs] }));
+      if (info.action === 'Void transaksi') trackMetric('void', info.amount, isDemo);
       setVoidReq(null); toast('Void tercatat di log');
     },
   });
