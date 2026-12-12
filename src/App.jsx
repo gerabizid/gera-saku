@@ -16,7 +16,12 @@ const KEY_SESSION = 'gera_saku_session';
 const KEY_THEME = 'gera_saku_theme';
 const KEY_ACCOUNTS = 'gera_saku_accounts'; // hash password untuk masuk saat offline
 const KEY_LEGACY = 'gera_saku_user'; // data versi sebelum ada akun
-const dataKey = (username) => `gera_saku_data_${username}`;
+const dataKey = (username, branch = 'main') => (branch === 'main' ? `gera_saku_data_${username}` : `gera_saku_data_${username}__${branch}`);
+const KEY_BRANCH = (u) => `gera_saku_branch_${u}`; // cabang yang terakhir dibuka
+const KEY_BRANCHES = (u) => `gera_saku_branches_${u}`; // daftar cabang (selain toko utama)
+const KEY_KASIR = (u) => `gera_saku_kasir_${u}`; // waktu OTP Mode Kasir terakhir lolos
+const KASIR_GRACE = 12 * 3600 * 1000; // muat ulang halaman tidak minta OTP lagi selama 12 jam
+const SLOT_FREE = 2, SLOT_PRO = 5; // toko utama dihitung 1 slot
 const ADMIN_WA = '628111303098';
 const DEV_PIN = import.meta.env.VITE_DEV_PIN || '130398';
 const SECRET_SALT = import.meta.env.VITE_SECRET_SALT || 'PROJECT_GERA_2026_SECRET';
@@ -62,6 +67,8 @@ async function sha(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+const pinHashOf = (u, pin) => sha(`gera-saku:${u}:${pin}`);
+const pinOk = async (profile, u, pin) => (profile.pinHash ? (await pinHashOf(u, pin)) === profile.pinHash : pin === profile.ownerPin);
 const hash4 = async (text) => (await sha(text)).slice(0, 4).toUpperCase();
 const yymm = (offset = 0) => {
   const d = new Date(), m = new Date(d.getFullYear(), d.getMonth() + offset, 1);
@@ -84,7 +91,7 @@ const later = (a, b) => (new Date(a || 0) > new Date(b || 0) ? a : b);
 /* ───────────────────────── Model data & migrasi ───────────────────────── */
 const defaultData = () => ({
   version: 2,
-  profile: { businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '0000' },
+  profile: { businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '0000', shopWhatsapp: '', pinHash: '', pinDirty: false },
   proExpiresAt: '', usedKeys: [], pendingKeys: [],
   qrisImage: '',
   customBranding: { logo: '', receiptGreeting: 'Terima kasih sudah belanja!', invoiceNote: '', accent: DEFAULT_ACCENT },
@@ -178,6 +185,9 @@ function migrate(input) {
       whatsapp: str(pick(p.whatsapp, p.phone, r.whatsapp)),
       bankAccount: str(pick(p.bankAccount, p.rekening, r.bankAccount)),
       ownerPin: /^\d{4}$/.test(pin) ? pin : '0000',
+      shopWhatsapp: str(p.shopWhatsapp),
+      pinHash: /^[0-9a-f]{64}$/.test(str(p.pinHash)) ? p.pinHash : '',
+      pinDirty: p.pinDirty === true,
     },
     proExpiresAt: r.proExpiresAt ? iso(r.proExpiresAt) : '',
     usedKeys: Array.isArray(r.usedKeys) ? r.usedKeys.filter((k) => typeof k === 'string') : [],
@@ -314,6 +324,20 @@ async function fetchRow(s) {
   const r = await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}&select=business_name,owner_name,whatsapp,is_pro,pro_expires_at`, { token: s.token });
   if (!r.ok) throw new Error(errText(r));
   return r.json?.[0] || null;
+}
+/* PIN & cabang: permintaan terpisah agar akun yang belum menjalankan supabase-cabang.sql tidak terganggu */
+async function fetchPin(s) {
+  const r = await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}&select=pin_hash`, { token: s.token });
+  return r.ok ? str(r.json?.[0]?.pin_hash) : null; // null = server belum mendukung
+}
+const pushPin = async (s, hash) => (await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}`, {
+  method: 'PATCH', token: s.token, headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ pin_hash: hash }),
+})).ok;
+async function fetchBranches(s) {
+  const r = await sbFetch('/rest/v1/gera_saku_branches?select=id,name&order=created_at.asc', { token: s.token });
+  if (r.ok && Array.isArray(r.json)) return r.json.map((b) => ({ id: str(b.id), name: str(b.name, 'Cabang') }));
+  if (r.status === 404 || /PGRST205|42P01/.test(errText(r))) return null; // server belum menjalankan supabase-cabang.sql
+  throw new Error(errText(r)); // gangguan sementara: jangan simpulkan apa-apa
 }
 async function insertRow(s, p) {
   const r = await post('/rest/v1/gera_saku_users', profileRow(s, p), s.token, { Prefer: 'return=minimal' });
@@ -497,14 +521,31 @@ const canon = (v) => (Array.isArray(v) ? `[${v.map(canon)}]` : v && typeof v ===
 const h32 = (t) => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
 const sigCache = new WeakMap();
 const sigOf = (spec, row) => { let h = sigCache.get(row); if (h === undefined || h.spec !== spec) { h = { spec, v: h32(canon(spec.toRow(row))) }; sigCache.set(row, h); } return h.v; };
+/* Data master per cabang (menu, kategori, piutang, invoice, target, profil usaha). Foto menu & logo tidak ikut agar hemat kuota. */
+const masterOf = (d) => ({
+  profile: { businessName: d.profile.businessName, ownerName: d.profile.ownerName, whatsapp: d.profile.whatsapp, bankAccount: d.profile.bankAccount, shopWhatsapp: d.profile.shopWhatsapp },
+  categories: d.categories, products: d.products.map(({ image, ...p }) => p), receivables: d.receivables, invoices: d.invoices, target: d.target,
+  brand: { receiptGreeting: d.customBranding.receiptGreeting, invoiceNote: d.customBranding.invoiceNote, accent: d.customBranding.accent },
+});
+const sigMaster = (d) => h32(JSON.stringify(masterOf(d)));
+const applyMaster = (d, m) => {
+  const o = obj(m), local = new Map(d.products.map((p) => [p.id, p.image]));
+  const out = migrate({
+    ...d, ...o, profile: { ...d.profile, ...obj(o.profile) },
+    products: arr(o.products).map((p) => ({ ...p, image: local.get(p.id) || '' })),
+    customBranding: { ...d.customBranding, ...obj(o.brand) },
+  });
+  if (d.forcePro !== undefined) out.forcePro = d.forcePro; // QA switcher tetap lokal
+  return out;
+};
 const byNewest = (a, b) => new Date(b.date) - new Date(a.date);
 const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
-const syncMapKey = (userId) => `gera_saku_sync_${userId}`;
+const syncMapKey = (userId, branch = 'main') => `gera_saku_sync_${userId}${branch === 'main' ? '' : `_${branch}`}`;
 
 async function pullTable(s, spec) {
   const rows = [];
   for (let from = 0; ; from += 1000) {
-    const r = await sbFetch(`/rest/v1/${spec.table}?select=*&order=created_at.desc,id.asc&limit=1000&offset=${from}`, { token: s.token });
+    const r = await sbFetch(`/rest/v1/${spec.table}?select=*${s.bc ? `&branch_id=eq.${encodeURIComponent(s.branch)}` : ''}&order=created_at.desc,id.asc&limit=1000&offset=${from}`, { token: s.token });
     if (!r.ok) throw new Error(errText(r));
     rows.push(...r.json);
     if (r.json.length < 1000) break;
@@ -528,7 +569,7 @@ async function pushTable(s, spec, local, map) {
   for (const part of chunks(up, 200)) {
     const r = await sbFetch(`/rest/v1/${spec.table}?on_conflict=store_id,id`, {
       method: 'POST', token: s.token, headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify(part.map((row) => ({ store_id: s.userId, ...spec.toRow(row) }))),
+      body: JSON.stringify(part.map((row) => ({ store_id: s.userId, ...(s.bc ? { branch_id: s.branch } : {}), ...spec.toRow(row) }))),
     });
     if (!r.ok) throw new Error(errText(r));
     part.forEach((row) => { map[row.id] = sigOf(spec, row); });
@@ -557,23 +598,195 @@ function VoidModal({ request, onCancel }) {
   );
 }
 
+/* ---------- Pemilihan mode, OTP Kasir, cabang ---------- */
+const OTP_WINDOW = 5 * 60 * 1000;
+const fmtClock = (ms) => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+
+function ModeSelect({ onOwner, onKasir }) {
+  const { data, account, rpc, cloud, branch, branches, isDemo, logout } = useApp();
+  const [view, setView] = useState('pick'); // pick | owner | kasir
+  const [pin, setPin] = useState('');
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [asked, setAsked] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [who, setWho] = useState('');
+  const [, tick] = useState(0);
+  useEffect(() => { if (!asked) return undefined; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [asked]);
+  const left = asked ? asked + OTP_WINDOW - Date.now() : 0;
+  const shop = data.profile.businessName + (branch !== 'main' ? ` · ${branches.find((b) => b.id === branch)?.name || ''}` : '');
+  const typePin = async (v) => {
+    const clean = v.replace(/\D/g, '').slice(0, 4);
+    setPin(clean); setError('');
+    if (clean.length === 4) {
+      if (await pinOk(data.profile, account, clean)) onOwner();
+      else { setError('PIN salah'); setPin(''); }
+    }
+  };
+  const request = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await rpc('gera_saku_otp_request', { p_branch: branch, p_who: who.trim().slice(0, 40) });
+      if (!r.ok) throw new Error(/Terlalu banyak/.test(str(r.json?.message)) ? 'Terlalu banyak permintaan. Tunggu beberapa menit.' : /PGRST202|404/.test(errText(r)) ? 'OTP belum aktif di server (jalankan supabase-cabang.sql)' : 'Gagal meminta OTP');
+      setAsked(Date.now());
+      return true;
+    } catch (e) { setError(e instanceof TypeError ? 'Butuh koneksi internet untuk meminta OTP' : e.message); return false; }
+    finally { setBusy(false); }
+  };
+  const ping = async (number) => {
+    if (waNumber(number).length < 10) return setError('Nomor WhatsApp belum diisi di Profil Owner');
+    if (!asked && !(await request())) return;
+    openWa(number, `Halo Owner ${shop}, kasir ${who.trim() || ''} minta kode OTP Mode Kasir (berlaku 5 menit). Mohon bacakan kode dari menu Profil > Permintaan OTP Kasir.`.replace('kasir  minta', 'kasir minta'));
+  };
+  const verify = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await rpc('gera_saku_otp_verify', { p_code: code });
+      if (r.ok && r.json === true) onKasir();
+      else setError('Kode salah atau kedaluwarsa');
+    } catch { setError('Butuh koneksi internet untuk verifikasi OTP'); }
+    setBusy(false);
+  };
+  return (
+    <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-3 overflow-y-auto p-6">
+      <div className="text-center">
+        <h1 className="text-xl font-bold">{shop}</h1>
+        <p className="text-sm text-[var(--muted)]">Pilih cara masuk</p>
+      </div>
+      {view === 'pick' && (
+        <>
+          <button type="button" onClick={() => setView('owner')} className={`${cardCls} w-full text-left`}>
+            <p className="font-bold">Mode Owner</p><p className="text-xs text-[var(--muted)]">Semua fitur: laporan, menu, pengaturan. Pakai PIN.</p>
+          </button>
+          <button type="button" onClick={() => (cloud ? setView('kasir') : onKasir())} className={`${cardCls} w-full text-left`}>
+            <p className="font-bold">Mode Kasir</p><p className="text-xs text-[var(--muted)]">Hanya jualan. {cloud ? 'Pakai kode OTP dari Owner.' : 'Tanpa OTP (akun lokal).'}</p>
+          </button>
+          {!isDemo && <button type="button" className="text-xs underline text-[var(--muted)]" onClick={logout}>Keluar akun</button>}
+        </>
+      )}
+      {view === 'owner' && (
+        <div className={`${cardCls} space-y-3`}>
+          <Field label="PIN Owner"><Input type="password" inputMode="numeric" autoFocus value={pin} onChange={(e) => typePin(e.target.value)} className="text-center text-2xl tracking-[0.6em]" aria-label="PIN Owner" /></Field>
+          {error && <p className="text-center text-sm text-red-500">{error}</p>}
+          <Btn variant="ghost" className="w-full" onClick={() => { setView('pick'); setError(''); setPin(''); }}>Kembali</Btn>
+        </div>
+      )}
+      {view === 'kasir' && (
+        <div className={`${cardCls} space-y-3`}>
+          <Field label="Nama kasir (opsional)"><Input value={who} maxLength={40} onChange={(e) => setWho(e.target.value)} /></Field>
+          <Btn className="w-full" disabled={busy} onClick={() => ping(data.profile.whatsapp)}><MessageCircle size={16} />Minta OTP ke WhatsApp Owner</Btn>
+          {waNumber(data.profile.shopWhatsapp).length >= 10 && <Btn variant="ghost" className="w-full" disabled={busy} onClick={() => ping(data.profile.shopWhatsapp)}>Minta lewat WhatsApp Toko</Btn>}
+          <p className="text-xs text-[var(--muted)]">Owner membuka Profil, lalu membacakan kode 6 digit. Kode berlaku 5 menit, sekali pakai.{asked && left > 0 ? ` Sisa ${fmtClock(left)}.` : ''}</p>
+          <Field label="Kode OTP"><Input inputMode="numeric" maxLength={6} value={code} onChange={(e) => { setCode(e.target.value.replace(/\D/g, '')); setError(''); }} className="text-center text-2xl tracking-[0.4em]" aria-label="Kode OTP" /></Field>
+          {error && <p className="text-sm text-red-500">{error}</p>}
+          <Btn className="w-full" disabled={busy || code.length !== 6} onClick={verify}>Masuk Mode Kasir</Btn>
+          <Btn variant="ghost" className="w-full" onClick={() => { setView('pick'); setError(''); setCode(''); }}>Kembali</Btn>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Owner melihat kode OTP yang diminta kasir (butuh PIN ulang) */
+function OtpPeek() {
+  const { data, account, rpc, toast, cloud } = useApp();
+  const [open, setOpen] = useState(false);
+  const [pin, setPin] = useState('');
+  const [res, setRes] = useState(null);
+  const [, tick] = useState(0);
+  useEffect(() => { if (!res) return undefined; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [res]);
+  if (!cloud) return null;
+  const left = res?.expires ? new Date(res.expires).getTime() - Date.now() : 0;
+  const look = async (v) => {
+    const clean = v.replace(/\D/g, '').slice(0, 4);
+    setPin(clean);
+    if (clean.length !== 4) return;
+    if (!(await pinOk(data.profile, account, clean))) { setPin(''); return toast('PIN salah'); }
+    try {
+      const hash = await pinHashOf(account, clean);
+      const r = await rpc('gera_saku_otp_peek', { p_pin_hash: hash });
+      const row = Array.isArray(r.json) ? r.json[0] : r.json;
+      if (!r.ok) throw new Error('x');
+      setRes(row?.code ? { code: row.code, expires: row.expires_at, who: str(row.who) } : { none: true });
+    } catch { toast('Gagal mengambil OTP. Cek koneksi & supabase-cabang.sql'); }
+    setPin('');
+  };
+  return (
+    <div className={`${cardCls} space-y-2`}>
+      <p className="text-sm font-bold">Permintaan OTP Kasir</p>
+      {!open ? <Btn variant="ghost" className="w-full" onClick={() => setOpen(true)}>Lihat Kode OTP</Btn> : (
+        <>
+          {!res && <Field label="Masukkan ulang PIN Owner"><Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => look(e.target.value)} aria-label="PIN untuk lihat OTP" /></Field>}
+          {res?.none && <p className="text-sm text-[var(--muted)]">Tidak ada permintaan OTP aktif.</p>}
+          {res?.code && (left > 0
+            ? <div className="text-center"><p className="text-3xl font-bold tracking-[0.3em]" data-testid="otp-code">{res.code}</p><p className="text-xs text-[var(--muted)]">{res.who ? `Diminta oleh ${res.who} · ` : ''}sisa {fmtClock(left)}</p></div>
+            : <p className="text-sm text-[var(--muted)]">Kode sudah kedaluwarsa.</p>)}
+          {res && <Btn variant="ghost" className="w-full" onClick={() => { setRes(null); setOpen(false); }}>Tutup</Btn>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function BranchCard() {
+  const { branch, branches, slotMax, slotUsed, switchBranch, addBranch, removeBranch, isPro, openUpgrade, data, toast, cloud } = useApp();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const full = slotUsed >= slotMax;
+  const add = async () => {
+    setBusy(true); setError('');
+    const err = await addBranch(name);
+    setBusy(false);
+    if (err) return setError(err);
+    setName(''); toast('Cabang ditambahkan');
+  };
+  const rows = [{ id: 'main', name: `${data.profile.businessName || 'Toko utama'} (utama)` }, ...branches];
+  return (
+    <div className={`${cardCls} space-y-2`}>
+      <div className="flex items-center justify-between"><p className="text-sm font-bold">Toko & Cabang</p><span className="text-xs font-bold" data-testid="slot-usage">Slot {slotUsed}/{slotMax}</span></div>
+      {rows.map((b) => (
+        <div key={b.id} className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm">{b.name}</span>
+          {b.id === branch ? <span className="text-xs font-bold text-[var(--muted)]">Aktif</span> : <Btn variant="ghost" onClick={() => switchBranch(b.id)}>Buka</Btn>}
+          {b.id !== 'main' && <button type="button" aria-label={`Hapus ${b.name}`} className="p-2 text-red-500" onClick={() => window.confirm(`Hapus cabang "${b.name}" dari perangkat ini? Data di server tidak dihapus.`) && removeBranch(b.id)}><Trash2 size={14} /></button>}
+        </div>
+      ))}
+      {full ? (
+        <div className="space-y-2">
+          <p className="text-xs text-[var(--muted)]">{isPro ? 'Slot Juragan Pro penuh. Hapus satu cabang untuk menambah yang baru.' : `Paket Free ${SLOT_FREE} slot. Upgrade Juragan Pro untuk ${SLOT_PRO} slot. Jika Pro berakhir, cabang tetap ada tetapi tidak bisa menambah.`}</p>
+          {!isPro && <Btn className="w-full" onClick={openUpgrade}>Upgrade / Perpanjang</Btn>}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <Field label="Nama cabang baru"><Input value={name} maxLength={60} onChange={(e) => { setName(e.target.value); setError(''); }} /></Field>
+          <Btn className="w-full" disabled={busy || !name.trim()} onClick={add}>Tambah Cabang</Btn>
+        </div>
+      )}
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      {!cloud && <p className="text-xs text-[var(--muted)]">Akun lokal: cabang hanya tersimpan di perangkat ini.</p>}
+    </div>
+  );
+}
+
 function PinModal({ onClose, onSuccess }) {
   const { data, update, toast, account } = useApp();
   const [pin, setPin] = useState('');
   const [help, setHelp] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
-  const type = (v) => {
+  const type = async (v) => {
     const clean = v.replace(/\D/g, '').slice(0, 4);
     setPin(clean); setError('');
     if (clean.length === 4) {
-      if (clean === data.profile.ownerPin) onSuccess();
+      if (await pinOk(data.profile, account, clean)) onSuccess();
       else { setError('PIN salah'); setPin(''); }
     }
   };
   const reset = async () => {
     if (code.trim().toUpperCase() !== (await resetCodeFor(account))) return setError('Kode reset tidak valid');
-    update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000' } }));
+    const pinHash = await pinHashOf(account, '0000');
+    update((d) => ({ ...d, profile: { ...d.profile, ownerPin: '0000', pinHash, pinDirty: true } }));
     toast('PIN Owner di-reset ke 0000. Segera ganti di Profil.');
     setHelp(false); setError(''); setCode('');
   };
@@ -1542,10 +1755,11 @@ function ProfilTab() {
   const upgrade = () => requirePro(() => {});
   const upload = (file, apply) => readImage(file).then(apply, () => toast('File gambar tidak valid'));
   const backup = () => download(`cadangan-gera-saku-${dayKey(Date.now())}.json`, JSON.stringify({ app: 'GERA SAKU', username: account, data }, null, 2), 'application/json');
-  const save = () => {
+  const save = async () => {
     if (!p.businessName.trim()) return toast('Nama Usaha wajib diisi');
     if (pin && !/^\d{4}$/.test(pin)) return toast('PIN harus 4 digit');
     const profile = { ...p, businessName: isPro ? data.profile.businessName : p.businessName.trim(), ownerPin: pin || data.profile.ownerPin };
+    if (pin) { profile.pinHash = await pinHashOf(account, pin); profile.pinDirty = true; }
     update((d) => ({ ...d, profile }));
     syncProfile(profile);
     setPin(''); toast('Profil tersimpan');
@@ -1578,12 +1792,15 @@ function ProfilTab() {
         <Btn variant="ghost" className="w-full" onClick={openUpgrade}>{isPro ? 'Masukkan License Key' : 'Lihat Juragan Pro'}</Btn>
         <Btn variant="ghost" className="w-full" onClick={lock}><Lock size={16} />Kunci Layar ke Mode Kasir</Btn>
       </div>
+      {!isDemo && <BranchCard />}
+      {!isDemo && <OtpPeek />}
       <div className={`${cardCls} space-y-3`}>
         <Field label={isPro ? 'Nama Usaha 🔒' : 'Nama Usaha'}><Input readOnly={isPro} value={p.businessName} onChange={(e) => setP({ ...p, businessName: e.target.value })} /></Field>
         {isPro && <p className="text-xs text-[var(--muted)]">Terikat Lisensi Pro — hubungi Admin WA untuk ganti nama usaha.</p>}
         {[['ownerName', 'Nama Pemilik'], ['whatsapp', 'Nomor WhatsApp'], ['bankAccount', 'No. Rekening']].map(([k, l]) => (
           <Field key={k} label={l}><Input value={p[k]} onChange={(e) => setP({ ...p, [k]: e.target.value })} /></Field>
         ))}
+        {!isDemo && <Field label="Nomor WhatsApp Toko (penerima OTP cadangan)"><Input inputMode="tel" value={p.shopWhatsapp} onChange={(e) => setP({ ...p, shopWhatsapp: e.target.value })} /></Field>}
         <Field label="Ubah PIN Owner (kosongkan jika tetap)"><Input type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></Field>
         <Btn className="w-full" onClick={save}>Simpan Profil</Btn>
       </div>
@@ -1611,7 +1828,7 @@ function ProfilTab() {
           <p className="text-sm text-red-500">Semua menu, transaksi, dan kas di perangkat ini akan hilang permanen. Simpan cadangan dulu. Akun Anda di server tidak dihapus.</p>
           <Btn variant="ghost" className="w-full" onClick={backup}><Download size={14} />Simpan Cadangan Data</Btn>
           <Field label="Masukkan ulang PIN Owner"><Input type="password" inputMode="numeric" maxLength={4} value={wipePin} onChange={(e) => setWipePin(e.target.value.replace(/\D/g, ''))} /></Field>
-          <Btn variant="danger" className="w-full" disabled={wipePin !== data.profile.ownerPin} onClick={wipe}>Hapus Permanen</Btn>
+          <Btn variant="danger" className="w-full" disabled={wipePin.length !== 4} onClick={async () => (await pinOk(data.profile, account, wipePin) ? wipe() : toast('PIN salah'))}>Hapus Permanen</Btn>
         </Modal>
       )}
     </div>
@@ -1652,11 +1869,13 @@ function Gate({ onDemo, onEnter, onSecret }) {
     await rememberAccount(u, f.password);
     const stored = loadData(key);
     const data = stored || defaultData();
+    const serverPin = await fetchPin(session).catch(() => null); // PIN Owner sama di semua perangkat
     if (row) {
       if (!stored) data.profile = { ...data.profile, businessName: row.business_name, ownerName: row.owner_name, whatsapp: row.whatsapp };
       if (row.is_pro) data.proExpiresAt = later(data.proExpiresAt, row.pro_expires_at || '');
     } else if (!stored) data.profile = { ...data.profile, businessName: 'Usaha Saya', ownerName: u };
-    onEnter(session, data, { needPin: !stored });
+    if (serverPin) data.profile = { ...data.profile, pinHash: serverPin, pinDirty: false };
+    onEnter(session, data, { needPin: !stored && !serverPin });
   };
 
   const register = async () => {
@@ -1672,7 +1891,8 @@ function Gate({ onDemo, onEnter, onSecret }) {
       await insertRow(session, profile).catch(() => false); // diulang otomatis saat aplikasi dibuka
     } else if (readJson(KEY_ACCOUNTS, {})[u]) throw new Error(NAME_TAKEN);
     await rememberAccount(u, f.password);
-    onEnter(session, { ...defaultData(), profile });
+    profile.pinHash = await pinHashOf(u, profile.ownerPin); profile.pinDirty = true; // terkirim ke server oleh efek sinkron
+    onEnter(session, { ...defaultData(), profile }, { owner: true });
   };
 
   const submit = async (e) => {
@@ -1752,16 +1972,23 @@ const TABS = [
   { id: 'profil', label: 'Profil', icon: User, View: ProfilTab },
 ];
 
+const branchesOf = (u) => arr(readJson(KEY_BRANCHES(u), [])).filter((b) => b && typeof b.id === 'string').map((b) => ({ id: b.id, name: str(b.name, 'Cabang') }));
 function boot() {
   const s = readJson(KEY_SESSION, null);
-  if (s?.demo) return { auth: s, data: loadData(KEY_DEMO) || demoData() };
-  const data = s?.username ? loadData(dataKey(s.username)) : null;
-  return data ? { auth: s, data } : { auth: null, data: null };
+  if (s?.demo) return { auth: s, data: loadData(KEY_DEMO) || demoData(), branch: 'main', branches: [], mode: 'owner' };
+  const branches = s?.username ? branchesOf(s.username) : [];
+  const last = s?.username ? localStorage.getItem(KEY_BRANCH(s.username)) : '';
+  const branch = branches.some((b) => b.id === last) ? last : 'main';
+  const data = s?.username ? loadData(dataKey(s.username, branch)) : null;
+  if (!data) return { auth: null, data: null, branch: 'main', branches: [], mode: null };
+  const kasirAt = Number(localStorage.getItem(KEY_KASIR(s.username)));
+  return { auth: s, data, branch, branches, mode: Date.now() - kasirAt < KASIR_GRACE ? 'kasir' : null };
 }
 const legacyFor = (username) => (localStorage.getItem(`${KEY_LEGACY}_claimed`) || localStorage.getItem(dataKey(username)) ? null : loadData(KEY_LEGACY));
 
 function GeraSaku() {
   const [state, setState] = useState(boot);
+  const [mode, setMode] = useState(() => state.mode); // null = belum memilih Mode Owner / Mode Kasir
   const [theme, setTheme] = useState(() => localStorage.getItem(KEY_THEME) || 'light');
   const [unlocked, setUnlocked] = useState(() => Boolean(state.auth?.demo));
   const [tab, setTab] = useState('beranda');
@@ -1776,7 +2003,7 @@ function GeraSaku() {
   const [toastMsg, setToast] = useState('');
   const [printJob, setPrintJob] = useState(null);
   const [, setTick] = useState(0);
-  const { auth, data } = state;
+  const { auth, data, branch, branches } = state;
   const dataRef = useRef(data), authRef = useRef(auth), sync = useRef(null);
   dataRef.current = data; authRef.current = auth;
   const isDemo = Boolean(auth?.demo);
@@ -1785,16 +2012,75 @@ function GeraSaku() {
 
   const toast = (m) => setToast(m);
   const update = (fn) => setState((s) => (s.data ? { ...s, data: fn(s.data) } : s));
+  const branchRef = useRef(branch);
+  branchRef.current = branch;
+  const slotMax = isPro ? SLOT_PRO : SLOT_FREE;
+  const slotUsed = 1 + branches.length;
+
+  /* Cabang: tiap cabang punya dokumen data lokal sendiri; masa Pro, PIN, dan branding melekat pada akun */
+  const saveBranches = (list) => { try { localStorage.setItem(KEY_BRANCHES(authRef.current.username), JSON.stringify(list)); } catch { /* penyimpanan penuh */ } };
+  const switchBranch = (id) => {
+    const cur = dataRef.current, a = authRef.current;
+    if (!cur || !a?.username || id === branchRef.current) return;
+    const meta = branches.find((b) => b.id === id);
+    const base = loadData(dataKey(a.username, id)) || { ...defaultData(), profile: { ...cur.profile, businessName: meta?.name || cur.profile.businessName, bankAccount: '' } };
+    const next = {
+      ...base, proExpiresAt: cur.proExpiresAt, usedKeys: cur.usedKeys, pendingKeys: cur.pendingKeys, customBranding: cur.customBranding,
+      profile: { ...base.profile, ownerPin: cur.profile.ownerPin, pinHash: cur.profile.pinHash, pinDirty: cur.profile.pinDirty },
+    };
+    try { localStorage.setItem(KEY_BRANCH(a.username), id); } catch { /* penyimpanan penuh */ }
+    setCashier(null); setTab('beranda');
+    setState((st) => ({ ...st, branch: id, data: next }));
+  };
+  const setBranchList = (list) => {
+    if (!authRef.current?.username) return;
+    saveBranches(list);
+    setState((st) => ({ ...st, branches: list }));
+    if (branchRef.current !== 'main' && !list.some((b) => b.id === branchRef.current)) switchBranch('main'); // cabang dihapus dari perangkat lain
+  };
+  /* Mengembalikan pesan error, atau '' jika berhasil */
+  const addBranch = async (rawName) => {
+    const name = rawName.trim().slice(0, 60);
+    if (!name) return 'Nama cabang wajib diisi';
+    if (slotUsed >= slotMax) return isPro ? `Slot penuh (${slotUsed}/${slotMax}). Hapus satu cabang untuk menambah yang baru.` : `Slot penuh (${slotUsed}/${slotMax}). Upgrade ke Juragan Pro untuk ${SLOT_PRO} slot.`;
+    const id = uid();
+    if (SB_READY && auth.token) {
+      try {
+        const r = await post('/rest/v1/gera_saku_branches', { id, name }, (await freshSession(auth)).token, { Prefer: 'return=minimal' });
+        if (!r.ok) return /Slot cabang penuh/.test(str(r.json?.message)) ? `Slot penuh di server (${str(r.json.message).replace(/^.*?: /, '')}). Perpanjang Juragan Pro atau hapus cabang.` : /PGRST205|42P01/.test(errText(r)) || r.status === 404 ? 'Fitur cabang belum aktif di server (jalankan supabase-cabang.sql)' : `Gagal menambah cabang: ${str(r.json?.message).trim() || r.status}`;
+      } catch { return 'Menambah cabang butuh koneksi internet'; }
+    } else if (SB_READY) return 'Menambah cabang butuh koneksi internet';
+    const list = [...branches, { id, name }];
+    saveBranches(list); setState((st) => ({ ...st, branches: list }));
+    return '';
+  };
+  const removeBranch = async (id) => {
+    if (id === 'main') return;
+    if (SB_READY && auth.token) {
+      try { await sbFetch(`/rest/v1/gera_saku_branches?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE', token: (await freshSession(auth)).token }); }
+      catch { return toast('Menghapus cabang butuh koneksi internet'); }
+    }
+    if (branch === id) switchBranch('main');
+    const list = branches.filter((b) => b.id !== id);
+    saveBranches(list); setState((st) => ({ ...st, branches: list }));
+    localStorage.removeItem(dataKey(account, id)); // data di server tidak dihapus
+    toast('Cabang dihapus dari perangkat ini');
+  };
+  const rpc = async (fn, body) => {
+    const cur = authRef.current, fresh = await freshSession(cur);
+    if (fresh !== cur) setState((st) => ({ ...st, auth: fresh }));
+    return post(`/rest/v1/rpc/${fn}`, body, fresh.token);
+  };
 
   useEffect(() => { if (!toastMsg) return; const t = setTimeout(() => setToast(''), 3000); return () => clearTimeout(t); }, [toastMsg]);
   useEffect(() => { localStorage.setItem(KEY_THEME, theme); }, [theme]);
   useEffect(() => {
     if (!auth || !data) return;
     try {
-      localStorage.setItem(isDemo ? KEY_DEMO : dataKey(auth.username), JSON.stringify(data));
+      localStorage.setItem(isDemo ? KEY_DEMO : dataKey(auth.username, branch), JSON.stringify(data));
       localStorage.setItem(KEY_SESSION, JSON.stringify(auth));
     } catch { toast('Penyimpanan penuh! Simpan cadangan lalu hapus foto.'); }
-  }, [auth, data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [auth, data, branch]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (printJob) { const t = setTimeout(() => window.print(), 250); return () => clearTimeout(t); } }, [printJob]);
   // Cek kedaluwarsa Pro secara berkala saat aplikasi dibiarkan terbuka
   useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 60000); return () => clearInterval(t); }, []);
@@ -1811,6 +2097,17 @@ function GeraSaku() {
         /* Baris profil harus ada dulu, kalau tidak kode tertunda gagal terus dan masa berlaku tetap null */
         let row = await fetchRow(session);
         if (!row) { await insertRow(session, data.profile); row = await fetchRow(session); }
+        /* PIN Owner satu kesatuan antar perangkat: server menyimpan hash, perangkat mengikutinya */
+        const serverPin = await fetchPin(session).catch(() => null);
+        if (serverPin !== null && alive) {
+          const pr = dataRef.current.profile;
+          if (pr.pinDirty && pr.pinHash) { if (await pushPin(session, pr.pinHash)) update((d) => ({ ...d, profile: { ...d.profile, pinDirty: false } })); }
+          else if (serverPin) { if (serverPin !== pr.pinHash) update((d) => ({ ...d, profile: { ...d.profile, pinHash: serverPin } })); }
+          else if (pr.pinHash || pr.ownerPin !== '0000') { // server belum punya: kirim PIN perangkat ini (PIN bawaan 0000 tidak pernah dikirim otomatis)
+            const hash = pr.pinHash || (await pinHashOf(auth.username, pr.ownerPin));
+            if (await pushPin(session, hash)) update((d) => ({ ...d, profile: { ...d.profile, pinHash: hash, pinDirty: false } }));
+          }
+        }
         let rejected = false;
         for (const key of data.pendingKeys) {
           if (!(await serverActivate(session, key))) rejected = true;
@@ -1840,17 +2137,50 @@ function GeraSaku() {
   const storeId = SB_READY && !isDemo && auth?.token ? auth.userId || '' : '';
   useEffect(() => {
     if (!storeId) return undefined;
-    const st = { alive: true, ready: false, busy: false, again: false, map: { transactions: {}, cashflow: {}, logs: {}, ...readJson(syncMapKey(storeId), {}) } };
+    const st = { alive: true, ready: false, busy: false, again: false, bc: undefined, stateOk: false, meta: readJson(`gera_saku_state_${storeId}_${branch}`, { at: '', sig: '' }), map: { transactions: {}, cashflow: {}, logs: {}, ...readJson(syncMapKey(storeId, branch), {}) } };
     sync.current = st;
-    const saveMap = () => { try { localStorage.setItem(syncMapKey(storeId), JSON.stringify(st.map)); } catch { /* penyimpanan penuh */ } };
+    const saveMap = () => { try { localStorage.setItem(syncMapKey(storeId, branch), JSON.stringify(st.map)); } catch { /* penyimpanan penuh */ } };
+    const saveMeta = () => { try { localStorage.setItem(`gera_saku_state_${storeId}_${branch}`, JSON.stringify(st.meta)); } catch { /* penyimpanan penuh */ } };
     const session = async () => {
       const cur = authRef.current;
       const next = await freshSession(cur);
       if (next !== cur && st.alive) setState((x) => (x.auth?.userId === next.userId ? { ...x, auth: next } : x));
       return next;
     };
+    /* Dukungan cabang di server (kolom branch_id) dideteksi sekali; daftar cabang diperbarui sekalian */
+    const detect = async () => {
+      const s0 = await session();
+      const list = await fetchBranches(s0);
+      st.bc = st.bc || list !== null;
+      if (list) setBranchList(list);
+      return { ...s0, branch, bc: st.bc };
+    };
+    const pullState = async (s) => {
+      if (!s.bc) return;
+      const r = await sbFetch(`/rest/v1/gera_saku_state?branch_id=eq.${encodeURIComponent(branch)}&select=doc,updated_at`, { token: s.token });
+      if (!r.ok) return; // tabel belum ada: data master tetap lokal
+      st.stateOk = true;
+      const row = r.json?.[0];
+      if (!row || row.updated_at === st.meta.at) return;
+      // shortcut: terakhir-menang per dokumen; perubahan menu yang belum terkirim di perangkat lain kalah dari versi server. Pecah per tabel bila sering bentrok.
+      const base = dataRef.current, next = applyMaster(base, row.doc);
+      dataRef.current = next;
+      update((d) => (d === base ? next : applyMaster(d, row.doc)));
+      st.meta = { at: row.updated_at, sig: sigMaster(next) }; saveMeta();
+    };
+    const pushState = async (s) => {
+      if (!s.bc || !st.stateOk || !dataRef.current) return;
+      const d = dataRef.current, sig = sigMaster(d);
+      if (sig === st.meta.sig) return;
+      const r = await sbFetch('/rest/v1/gera_saku_state?on_conflict=store_id,branch_id', {
+        method: 'POST', token: s.token, headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        body: JSON.stringify({ branch_id: branch, doc: masterOf(d) }),
+      });
+      if (!r.ok) throw new Error(errText(r));
+      st.meta = { at: str(r.json?.[0]?.updated_at, st.meta.at), sig }; saveMeta();
+    };
     const pull = async () => {
-      const s = await session();
+      const s = await detect();
       const fetched = await Promise.all(SYNC.map((sp) => pullTable(s, sp)));
       if (!st.alive) return;
       const known = {};
@@ -1864,6 +2194,7 @@ function GeraSaku() {
       dataRef.current = merged; // push berikutnya harus melihat hasil gabungan, bukan data sebelum digabung
       update((d) => (d === base ? merged : merge(d)));
       saveMap();
+      await pullState(s);
     };
     const push = async () => {
       if (!st.ready) return;
@@ -1872,7 +2203,7 @@ function GeraSaku() {
       try {
         do {
           st.again = false;
-          const s = await session();
+          const s = { ...(await session()), branch, bc: st.bc };
           if (!st.alive || !dataRef.current) return;
           for (const sp of SYNC) await pushTable(s, sp, dataRef.current[sp.key], st.map[sp.key]);
           saveMap();
@@ -1881,10 +2212,11 @@ function GeraSaku() {
     };
     let inflight = null;
     const refresh = () => {
-      inflight ||= (async () => { try { await pull(); st.ready = true; await push(); } catch { /* offline */ } finally { inflight = null; } })();
+      inflight ||= (async () => { try { await pull(); st.ready = true; await push(); await pushState({ ...(await session()), branch, bc: st.bc }); } catch { /* offline */ } finally { inflight = null; } })();
       return inflight;
     };
     st.push = push;
+    st.pushMaster = async () => { if (!st.ready) return; try { await pushState({ ...(await session()), branch, bc: st.bc }); } catch { /* offline: dicoba lagi */ } };
 
     const onEvent = (sp) => (p) => {
       if (!st.alive) return;
@@ -1896,6 +2228,7 @@ function GeraSaku() {
         update((d) => ({ ...d, [sp.key]: d[sp.key].filter((r) => r.id !== id) }));
         return;
       }
+      if (st.bc && str(p.new?.branch_id, 'main') !== branch) return; // baris milik cabang lain
       const row = sp.fromRow(p.new || {});
       if (!row.id || m[row.id] === sigOf(sp, row)) return; // gema dari perubahan sendiri
       m[row.id] = sigOf(sp, row); saveMap();
@@ -1904,9 +2237,17 @@ function GeraSaku() {
     const rt = new RealtimeClient(`${SB_URL.replace(/^http/, 'ws')}/realtime/v1`, { params: { apikey: SB_KEY } });
     // Token akun harus terpasang SEBELUM join, kalau tidak Realtime menganggap anon dan RLS menyembunyikan semua baris
     const setToken = async () => { let token = authRef.current?.token; try { token = (await session()).token; } catch { /* offline */ } if (token) await rt.setAuth(token); };
-    const channel = rt.channel(`gera-saku-${storeId}`);
+    const channel = rt.channel(`gera-saku-${storeId}-${branch}`);
     SYNC.forEach((sp) => channel.on('postgres_changes', { event: '*', schema: 'public', table: sp.table, filter: `store_id=eq.${storeId}` }, onEvent(sp)));
-    setToken().then(() => { if (st.alive) channel.subscribe((status) => { if (status === 'SUBSCRIBED') refresh(); }); }); // sambung/sambung ulang = ambil ulang agar tidak ada yang terlewat
+    setToken().then(async () => {
+      if (!st.alive) return;
+      // Tabel data master hanya didaftarkan bila server mendukung, supaya channel tidak gagal bergabung
+      try { await detect(); } catch { /* gangguan sementara: refresh() mengulang deteksi */ }
+      if (st.bc) channel.on('postgres_changes', { event: '*', schema: 'public', table: 'gera_saku_state', filter: `store_id=eq.${storeId}` }, (p) => {
+        if (st.alive && str(p.new?.branch_id) === branch && p.new?.updated_at !== st.meta.at) session().then((s0) => pullState({ ...s0, branch, bc: st.bc })).catch(() => {});
+      });
+      if (st.alive) channel.subscribe((status) => { if (status === 'SUBSCRIBED') refresh(); }); // sambung/sambung ulang = ambil ulang agar tidak ada yang terlewat
+    });
     refresh();
     const tokenTimer = setInterval(() => setToken(), 20 * 60 * 1000); // JWT Supabase berlaku 1 jam
     const wake = () => { if (document.visibilityState === 'visible') { setToken(); refresh(); } };
@@ -1918,7 +2259,7 @@ function GeraSaku() {
       window.removeEventListener('online', wake);
       rt.removeChannel(channel); rt.disconnect();
     };
-  }, [storeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [storeId, branch]); // eslint-disable-line react-hooks/exhaustive-deps
   // Kirim perubahan lokal (transaksi baru, void, hapus) ke server
   useEffect(() => {
     const st = sync.current;
@@ -1926,6 +2267,12 @@ function GeraSaku() {
     const t = setTimeout(st.push, 400);
     return () => clearTimeout(t);
   }, [data?.transactions, data?.cashflow, data?.logs]);
+  useEffect(() => {
+    const st = sync.current;
+    if (!st?.ready) return undefined;
+    const t = setTimeout(() => st.pushMaster?.(), 1500);
+    return () => clearTimeout(t);
+  }, [data?.categories, data?.products, data?.receivables, data?.invoices, data?.target, data?.profile, data?.customBranding]);
 
   /* Mengembalikan pesan error, atau '' jika berhasil */
   const activate = async (input) => {
@@ -1960,17 +2307,25 @@ function GeraSaku() {
   };
 
   const reset = () => { setCashier(null); setTab('beranda'); setPinThen(null); setUpgrade(false); setVoidReq(null); setHelp(false); setSetup({ legacy: null, needPin: false }); };
-  const enter = (session, next, { needPin = false } = {}) => {
+  const enter = (session, next, { needPin = false, owner = false } = {}) => {
     reset(); setUnlocked(Boolean(session.demo));
-    setSetup({ legacy: session.demo ? null : legacyFor(session.username), needPin });
-    setState({ auth: session, data: next });
+    const legacy = session.demo ? null : legacyFor(session.username);
+    setSetup({ legacy, needPin });
+    setMode(session.demo || needPin || owner || legacy ? 'owner' : null); // pengaturan awal (PIN / data lama) hanya untuk Owner
+    const list = session.demo ? [] : branchesOf(session.username);
+    setState({ auth: session, data: next, branch: 'main', branches: list });
+    if (!session.demo) try { localStorage.setItem(KEY_BRANCH(session.username), 'main'); } catch { /* penyimpanan penuh */ }
   };
   const logout = () => {
     localStorage.removeItem(KEY_SESSION);
+    if (account) localStorage.removeItem(KEY_KASIR(account));
+    setMode(null);
     if (isDemo) localStorage.removeItem(KEY_DEMO);
-    reset(); setState({ auth: null, data: null });
+    reset(); setState({ auth: null, data: null, branch: 'main', branches: [] });
   };
   const wipe = () => {
+    branchesOf(account).forEach((b) => localStorage.removeItem(dataKey(account, b.id)));
+    [KEY_BRANCHES(account), KEY_BRANCH(account)].forEach((k) => localStorage.removeItem(k));
     localStorage.removeItem(dataKey(account));
     if (localStorage.getItem(`${KEY_LEGACY}_claimed`) === account) [KEY_LEGACY, `${KEY_LEGACY}_v1`].forEach((k) => localStorage.removeItem(k));
     const all = readJson(KEY_ACCOUNTS, {});
@@ -2007,6 +2362,7 @@ function GeraSaku() {
   const View = active.View;
   const context = {
     data, update, toast, askVoid, requirePro, print, isPro, account, isDemo, unlocked, intent, setIntent, activate, syncProfile, logout, wipe, lock,
+    branch, branches, slotMax, slotUsed, switchBranch, addBranch, removeBranch, rpc, cloud: SB_READY,
     openCashier: (recap = false) => setCashier({ recap }),
     goOwner: goTab,
     openUpgrade: () => setUpgrade(true),
@@ -2021,6 +2377,11 @@ function GeraSaku() {
             <>
               <div className="flex justify-end gap-2 p-3 pb-0">{themeBtn}{gear}</div>
               <Gate onSecret={() => setDev(true)} onEnter={enter} onDemo={() => enter({ demo: true }, loadData(KEY_DEMO) || demoData())} />
+            </>
+          ) : !mode ? (
+            <>
+              <div className="flex justify-end gap-2 p-3 pb-0">{themeBtn}{gear}</div>
+              <ModeSelect onOwner={() => { setUnlocked(true); setMode('owner'); }} onKasir={() => { setUnlocked(false); setMode('kasir'); try { localStorage.setItem(KEY_KASIR(account), String(Date.now())); } catch { /* penyimpanan penuh */ } }} />
             </>
           ) : (
             <>
@@ -2070,7 +2431,7 @@ function GeraSaku() {
                   setSetup({ legacy: null, needPin: false }); toast('Data lama dipindahkan');
                 }}
                 onSkipImport={() => setSetup((s) => ({ ...s, legacy: null }))}
-                onPin={(ownerPin) => { update((d) => ({ ...d, profile: { ...d.profile, ownerPin } })); setSetup({ legacy: null, needPin: false }); }} />
+                onPin={async (ownerPin) => { const pinHash = await pinHashOf(account, ownerPin); update((d) => ({ ...d, profile: { ...d.profile, ownerPin, pinHash, pinDirty: true } })); setSetup({ legacy: null, needPin: false }); }} />
             </>
           )}
           {help && <HelpModal onClose={() => setHelp(false)} onSecret={() => { setHelp(false); setDev(true); }} />}
