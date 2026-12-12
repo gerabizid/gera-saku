@@ -7,7 +7,7 @@ import {
   Home, Wallet, FileText, Calculator, User, Settings, Sun, Moon, Lock,
   Plus, Minus, Trash2, X, Pencil, Download, Upload, Printer, MessageCircle,
   ChevronLeft, ChevronRight, Coffee, Store, Play, QrCode, Copy, ArrowUpCircle, ClipboardList,
-  ShoppingCart, Check, LogOut,
+  ShoppingCart, Check, LogOut, Eye, EyeOff,
 } from 'lucide-react';
 
 /* ───────────────────────── Konstanta & util ───────────────────────── */
@@ -21,7 +21,8 @@ const KEY_BRANCH = (u) => `gera_saku_branch_${u}`; // cabang yang terakhir dibuk
 const KEY_BRANCHES = (u) => `gera_saku_branches_${u}`; // daftar cabang (selain toko utama)
 const KEY_KASIR = (u) => `gera_saku_kasir_${u}`; // waktu OTP Mode Kasir terakhir lolos
 const KASIR_GRACE = 12 * 3600 * 1000; // muat ulang halaman tidak minta OTP lagi selama 12 jam
-const SLOT_FREE = 2, SLOT_PRO = 5; // toko utama dihitung 1 slot
+const SLOT_FREE = 1, SLOT_PRO = 5; // toko utama dihitung 1 slot; Free tanpa cabang
+const SLOT_ADDON_PRICE = 15000; // per slot tambahan per 30 hari, diaktifkan Admin
 const ADMIN_WA = '628111303098';
 const DEV_PIN = import.meta.env.VITE_DEV_PIN || '130398';
 const SECRET_SALT = import.meta.env.VITE_SECRET_SALT || 'PROJECT_GERA_2026_SECRET';
@@ -92,7 +93,7 @@ const later = (a, b) => (new Date(a || 0) > new Date(b || 0) ? a : b);
 const defaultData = () => ({
   version: 2,
   profile: { businessName: '', ownerName: '', whatsapp: '', bankAccount: '', ownerPin: '0000', shopWhatsapp: '', pinHash: '', pinDirty: false },
-  proExpiresAt: '', usedKeys: [], pendingKeys: [],
+  proExpiresAt: '', usedKeys: [], pendingKeys: [], extraSlots: { n: 0, until: '' },
   qrisImage: '',
   customBranding: { logo: '', receiptGreeting: 'Terima kasih sudah belanja!', invoiceNote: '', accent: DEFAULT_ACCENT },
   categories: [], products: [], cart: [], transactions: [], cashflow: [], receivables: [], invoices: [], logs: [],
@@ -190,6 +191,7 @@ function migrate(input) {
       pinDirty: p.pinDirty === true,
     },
     proExpiresAt: r.proExpiresAt ? iso(r.proExpiresAt) : '',
+    extraSlots: { n: Math.min(20, Math.max(0, Math.floor(Number(obj(r.extraSlots).n)) || 0)), until: obj(r.extraSlots).until ? iso(obj(r.extraSlots).until) : '' },
     usedKeys: Array.isArray(r.usedKeys) ? r.usedKeys.filter((k) => typeof k === 'string') : [],
     pendingKeys: Array.isArray(r.pendingKeys) ? r.pendingKeys.filter((k) => typeof k === 'string') : [],
     qrisImage: img(r.qrisImage || p.qrisImage),
@@ -333,6 +335,13 @@ async function fetchPin(s) {
 const pushPin = async (s, hash) => (await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}`, {
   method: 'PATCH', token: s.token, headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ pin_hash: hash }),
 })).ok;
+/* Slot cabang tambahan (diatur Admin di server). null = kolom belum ada */
+async function fetchExtra(s) {
+  const r = await sbFetch(`/rest/v1/gera_saku_users?user_id=eq.${encodeURIComponent(s.userId)}&select=extra_branch_slots,extra_slots_expires_at`, { token: s.token });
+  return r.ok ? { n: Number(r.json?.[0]?.extra_branch_slots) || 0, until: str(r.json?.[0]?.extra_slots_expires_at) } : null;
+}
+const mainName = (d, branch, u) => (branch === 'main' ? d.profile.businessName : loadData(dataKey(u, 'main'))?.profile.businessName) || 'Toko utama';
+const extraActive = (d) => (new Date(d.extraSlots?.until || 0).getTime() > Date.now() ? d.extraSlots.n : 0);
 async function fetchBranches(s) {
   const r = await sbFetch('/rest/v1/gera_saku_branches?select=id,name&order=created_at.asc', { token: s.token });
   if (r.ok && Array.isArray(r.json)) return r.json.map((b) => ({ id: str(b.id), name: str(b.name, 'Cabang') }));
@@ -410,6 +419,15 @@ function Btn({ children, variant = 'primary', className = '', ...props }) {
   return <button type="button" {...props} className={`inline-flex items-center justify-center gap-1.5 min-h-11 rounded-xl px-3 py-2.5 text-sm font-semibold active:scale-[0.98] transition-all duration-150 disabled:opacity-40 ${v} ${className}`}>{children}</button>;
 }
 const Field = ({ label, children }) => <label className="block text-xs font-semibold text-[var(--muted)] space-y-1"><span>{label}</span>{children}</label>;
+function PasswordInput(props) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <Input {...props} type={show ? 'text' : 'password'} className="pr-12" />
+      <button type="button" aria-label={show ? 'Sembunyikan sandi' : 'Tampilkan sandi'} aria-pressed={show} onClick={() => setShow((v) => !v)} className="absolute inset-y-0 right-0 flex w-12 items-center justify-center text-[var(--muted)]">{show ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+    </div>
+  );
+}
 const Input = (props) => <input {...props} className={`${inputCls} ${props.className || ''}`} />;
 const Money = ({ value, onChange, ...props }) => <Input type="number" inputMode="numeric" min="0" value={value} onChange={(e) => onChange(e.target.value)} {...props} />;
 const ProBadge = () => <span className="whitespace-nowrap rounded-full bg-amber-400 px-1.5 py-0.5 text-[9px] font-bold text-slate-900">🔒 PRO</span>;
@@ -688,6 +706,24 @@ function ModeSelect({ onOwner, onKasir }) {
 }
 
 /* Owner melihat kode OTP yang diminta kasir (butuh PIN ulang) */
+/* Pilih outlet untuk shift kasir (hanya Pro aktif dengan cabang) */
+function BranchPick({ onDone }) {
+  const { data, branch, branches, switchBranch, account } = useApp();
+  const rows = [{ id: 'main', name: mainName(data, branch, account) }, ...branches];
+  const open = (id) => (id === branch ? data.shift : loadData(dataKey(account, id))?.shift);
+  return (
+    <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-3 overflow-y-auto p-6">
+      <div className="text-center"><h1 className="text-xl font-bold">Jaga cabang mana?</h1><p className="text-sm text-[var(--muted)]">Transaksi shift ini tercatat di cabang yang dipilih.</p></div>
+      {rows.map((b) => (
+        <button key={b.id} type="button" onClick={() => { switchBranch(b.id); onDone(); }} className={`${cardCls} w-full text-left`}>
+          <p className="font-bold">{b.name}{b.id === 'main' ? ' (utama)' : ''}</p>
+          {open(b.id) && <p className="text-xs text-[var(--muted)]">Shift berjalan: {open(b.id).cashier}</p>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function OtpPeek() {
   const { data, account, rpc, toast, cloud } = useApp();
   const [open, setOpen] = useState(false);
@@ -729,7 +765,7 @@ function OtpPeek() {
 }
 
 function BranchCard() {
-  const { branch, branches, slotMax, slotUsed, switchBranch, addBranch, removeBranch, isPro, openUpgrade, data, toast, cloud } = useApp();
+  const { branch, branches, slotMax, slotUsed, switchBranch, addBranch, removeBranch, isPro, openUpgrade, data, toast, cloud, account } = useApp();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -741,10 +777,11 @@ function BranchCard() {
     if (err) return setError(err);
     setName(''); toast('Cabang ditambahkan');
   };
-  const rows = [{ id: 'main', name: `${data.profile.businessName || 'Toko utama'} (utama)` }, ...branches];
+  const rows = [{ id: 'main', name: `${mainName(data, branch, account)} (utama)` }, ...branches];
   return (
     <div className={`${cardCls} space-y-2`}>
       <div className="flex items-center justify-between"><p className="text-sm font-bold">Toko & Cabang</p><span className="text-xs font-bold" data-testid="slot-usage">Slot {slotUsed}/{slotMax}</span></div>
+      {isPro && extraActive(data) > 0 && <p className="text-xs text-[var(--muted)]">Termasuk {extraActive(data)} slot tambahan s/d {fmtDay(data.extraSlots.until)}.</p>}
       {rows.map((b) => (
         <div key={b.id} className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm">{b.name}</span>
@@ -754,8 +791,9 @@ function BranchCard() {
       ))}
       {full ? (
         <div className="space-y-2">
-          <p className="text-xs text-[var(--muted)]">{isPro ? 'Slot Juragan Pro penuh. Hapus satu cabang untuk menambah yang baru.' : `Paket Free ${SLOT_FREE} slot. Upgrade Juragan Pro untuk ${SLOT_PRO} slot. Jika Pro berakhir, cabang tetap ada tetapi tidak bisa menambah.`}</p>
+          <p className="text-xs text-[var(--muted)]">{isPro ? `Slot penuh. Hapus satu cabang atau beli slot tambahan ${rp(SLOT_ADDON_PRICE)} / slot / 30 hari.` : `Paket Free hanya toko utama. Upgrade Juragan Pro untuk ${SLOT_PRO} slot cabang. Jika Pro berakhir, cabang tetap ada tetapi tidak bisa menambah.`}</p>
           {!isPro && <Btn className="w-full" onClick={openUpgrade}>Upgrade / Perpanjang</Btn>}
+          {isPro && <Btn className="w-full" onClick={() => openWa(ADMIN_WA, `Halo Admin Gera Saku, saya mau tambah slot cabang (${rp(SLOT_ADDON_PRICE)}/slot/30 hari).\nUsername: ${account}\nUsaha: ${data.profile.businessName}\nJumlah slot: `)}><MessageCircle size={16} />Beli Slot Tambahan via WA</Btn>}
         </div>
       ) : (
         <div className="space-y-2">
@@ -1001,8 +1039,16 @@ function SecretTag({ onUnlock }) {
 /* ───────────────────────── Layar penuh: Mode Kasir ───────────────────────── */
 const receiptText = (data, t) => `*${data.profile.businessName}*\n${fmtDate(t.date)} · Kasir ${t.cashier}\n${t.items.map((i) => `${i.qty}x ${i.name} ${rp(i.qty * i.price)}`).join('\n')}${discountOf(t) > 0 ? `\nSubtotal: ${rp(subtotalOf(t))}\nDiskon: -${rp(discountOf(t))}` : ''}\nTotal: ${rp(t.total)} (${t.method})\n${proActive(data) ? data.customBranding.receiptGreeting : `Terima kasih sudah belanja!\n_${WATERMARK}_`}`;
 
+/* Label outlet yang sedang dijaga; nama cabang dikunci ke shift saat dibuka */
+function BranchTag({ shift }) {
+  const { branch, branches, data } = useApp();
+  const name = shift?.branchName || (branch === 'main' ? data.profile.businessName : branches.find((b) => b.id === branch)?.name) || data.profile.businessName;
+  if (!branches.length && branch === 'main') return null; // satu toko saja: tidak perlu label
+  return <span data-testid="branch-tag" className="min-w-0 truncate rounded-full bg-[var(--line)] px-3 py-1 text-xs font-bold">Cabang: {name}</span>;
+}
+
 function KasirScreen({ onBack, startRecap }) {
-  const { data, update, toast, askVoid, requirePro, print, isPro } = useApp();
+  const { data, update, toast, askVoid, requirePro, print, isPro, branch, branches } = useApp();
   const [view, setView] = useState('sell');
   const [cat, setCat] = useState('all');
   const [cartOpen, setCartOpen] = useState(false);
@@ -1021,13 +1067,13 @@ function KasirScreen({ onBack, startRecap }) {
     const valid = form.cashier.trim() && form.opening !== '' && num(form.opening) >= 0;
     return (
       <>
-        <header className="flex items-center border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">{back}</header>
+        <header className="flex items-center border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">{back}<span className="ml-auto"><BranchTag /></span></header>
         <main className="flex-1 overflow-y-auto p-4">
           <div className={`${cardCls} space-y-3`}>
             <h2 className="font-bold">Buka Shift</h2>
             <Field label="Nama Kasir"><Input value={form.cashier} onChange={(e) => setForm({ ...form, cashier: e.target.value })} /></Field>
             <Field label="Modal Awal Laci"><Money value={form.opening} onChange={(v) => setForm({ ...form, opening: v })} /></Field>
-            <Btn className="w-full" disabled={!valid} onClick={() => update((d) => ({ ...d, shift: { id: uid(), cashier: form.cashier.trim(), openingCash: pos(form.opening), openedAt: new Date().toISOString() } }))}><Play size={16} />Mulai Shift</Btn>
+            <Btn className="w-full" disabled={!valid} onClick={() => update((d) => ({ ...d, shift: { id: uid(), cashier: form.cashier.trim(), openingCash: pos(form.opening), openedAt: new Date().toISOString(), branchId: branch, branchName: branch === 'main' ? d.profile.businessName : branches.find((b) => b.id === branch)?.name || '' } }))}><Play size={16} />Mulai Shift</Btn>
           </div>
         </main>
       </>
@@ -1125,6 +1171,7 @@ function KasirScreen({ onBack, startRecap }) {
     <>
       <header className="flex items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--card)] px-4 py-2">
         {back}
+        <BranchTag shift={shift} />
         <Btn variant="ghost" className="!text-xs" onClick={() => (cart.length ? toast('Selesaikan atau void keranjang dulu') : (setCounted(''), setClosing(true)))}><MessageCircle size={14} />Kirim Rekapan Shift</Btn>
       </header>
       <div className="flex gap-1 p-3 pb-0">
@@ -1918,7 +1965,7 @@ function Gate({ onDemo, onEnter, onSecret }) {
       </div>
       <form onSubmit={submit} className="space-y-3">
         <Field label="Username"><Input autoCapitalize="none" autoComplete="username" value={f.username} onChange={(e) => { setF((x) => ({ ...x, username: e.target.value.toLowerCase().replace(/\s+/g, '') })); setError(''); }} /></Field>
-        <Field label="Password"><Input type="password" autoComplete={tab === 'login' ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} /></Field>
+        <Field label="Password"><PasswordInput autoComplete={tab === 'login' ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} /></Field>
         {tab === 'register' && (
           <>
             <Field label="Nama Usaha"><Input value={f.businessName} onChange={set('businessName')} /></Field>
@@ -1996,6 +2043,8 @@ function GeraSaku() {
   const [intent, setIntent] = useState('');
   const [setup, setSetup] = useState({ legacy: null, needPin: false });
   const [pinThen, setPinThen] = useState(null);
+  // Pilih cabang tiap masuk Mode Kasir (termasuk muat ulang dalam masa tenggang OTP), kecuali sudah ada shift berjalan di cabang aktif
+  const [picking, setPicking] = useState(() => Boolean(state.mode === 'kasir' && state.data && !state.auth?.demo && proActive(state.data) && state.branches.length && !state.data.shift));
   const [upgrade, setUpgrade] = useState(false);
   const [voidReq, setVoidReq] = useState(null);
   const [help, setHelp] = useState(false);
@@ -2014,7 +2063,9 @@ function GeraSaku() {
   const update = (fn) => setState((s) => (s.data ? { ...s, data: fn(s.data) } : s));
   const branchRef = useRef(branch);
   branchRef.current = branch;
-  const slotMax = isPro ? SLOT_PRO : SLOT_FREE;
+  const slotMax = isPro ? SLOT_PRO + extraActive(data) : SLOT_FREE;
+  // Pro habis: shift baru selalu di toko utama; cabang lama dan histori tetap utuh, shift yang masih berjalan boleh diselesaikan
+  useEffect(() => { if (mode === 'kasir' && !isDemo && !isPro && branch !== 'main' && !data?.shift) switchBranch('main'); }); // eslint-disable-line react-hooks/exhaustive-deps
   const slotUsed = 1 + branches.length;
 
   /* Cabang: tiap cabang punya dokumen data lokal sendiri; masa Pro, PIN, dan branding melekat pada akun */
@@ -2025,7 +2076,7 @@ function GeraSaku() {
     const meta = branches.find((b) => b.id === id);
     const base = loadData(dataKey(a.username, id)) || { ...defaultData(), profile: { ...cur.profile, businessName: meta?.name || cur.profile.businessName, bankAccount: '' } };
     const next = {
-      ...base, proExpiresAt: cur.proExpiresAt, usedKeys: cur.usedKeys, pendingKeys: cur.pendingKeys, customBranding: cur.customBranding,
+      ...base, proExpiresAt: cur.proExpiresAt, extraSlots: cur.extraSlots, usedKeys: cur.usedKeys, pendingKeys: cur.pendingKeys, customBranding: cur.customBranding,
       profile: { ...base.profile, ownerPin: cur.profile.ownerPin, pinHash: cur.profile.pinHash, pinDirty: cur.profile.pinDirty },
     };
     try { localStorage.setItem(KEY_BRANCH(a.username), id); } catch { /* penyimpanan penuh */ }
@@ -2042,7 +2093,7 @@ function GeraSaku() {
   const addBranch = async (rawName) => {
     const name = rawName.trim().slice(0, 60);
     if (!name) return 'Nama cabang wajib diisi';
-    if (slotUsed >= slotMax) return isPro ? `Slot penuh (${slotUsed}/${slotMax}). Hapus satu cabang untuk menambah yang baru.` : `Slot penuh (${slotUsed}/${slotMax}). Upgrade ke Juragan Pro untuk ${SLOT_PRO} slot.`;
+    if (slotUsed >= slotMax) return isPro ? `Slot penuh (${slotUsed}/${slotMax}). Hapus satu cabang untuk menambah yang baru.` : `Cabang butuh Juragan Pro (${SLOT_PRO} slot).`;
     const id = uid();
     if (SB_READY && auth.token) {
       try {
@@ -2108,6 +2159,8 @@ function GeraSaku() {
             if (await pushPin(session, hash)) update((d) => ({ ...d, profile: { ...d.profile, pinHash: hash, pinDirty: false } }));
           }
         }
+        const ex = await fetchExtra(session).catch(() => null);
+        if (ex && alive) update((d) => (d.extraSlots?.n === ex.n && d.extraSlots?.until === ex.until ? d : { ...d, extraSlots: ex }));
         let rejected = false;
         for (const key of data.pendingKeys) {
           if (!(await serverActivate(session, key))) rejected = true;
@@ -2172,6 +2225,8 @@ function GeraSaku() {
       if (!s.bc || !st.stateOk || !dataRef.current) return;
       const d = dataRef.current, sig = sigMaster(d);
       if (sig === st.meta.sig) return;
+      // shortcut: batas 400 KB per dokumen agar storage Supabase kecil; di atas itu data master tetap lokal (pecah per tabel bila perlu)
+      if (JSON.stringify(masterOf(d)).length > 400000) return;
       const r = await sbFetch('/rest/v1/gera_saku_state?on_conflict=store_id,branch_id', {
         method: 'POST', token: s.token, headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
         body: JSON.stringify({ branch_id: branch, doc: masterOf(d) }),
@@ -2381,8 +2436,10 @@ function GeraSaku() {
           ) : !mode ? (
             <>
               <div className="flex justify-end gap-2 p-3 pb-0">{themeBtn}{gear}</div>
-              <ModeSelect onOwner={() => { setUnlocked(true); setMode('owner'); }} onKasir={() => { setUnlocked(false); setMode('kasir'); try { localStorage.setItem(KEY_KASIR(account), String(Date.now())); } catch { /* penyimpanan penuh */ } }} />
+              <ModeSelect onOwner={() => { setUnlocked(true); setMode('owner'); }} onKasir={() => { setUnlocked(false); setMode('kasir'); setPicking(isPro && branches.length > 0 && !data.shift); /* Free/kedaluwarsa: efek di bawah mengarahkan ke toko utama */ try { localStorage.setItem(KEY_KASIR(account), String(Date.now())); } catch { /* penyimpanan penuh */ } }} />
             </>
+          ) : picking ? (
+            <BranchPick onDone={() => setPicking(false)} />
           ) : (
             <>
               {isDemo && !cashier && (
